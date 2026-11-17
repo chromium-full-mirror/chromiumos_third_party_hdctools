@@ -771,6 +771,307 @@ class TestServoDeviceFinder(unittest.TestCase):
         ):
             finder.validate_device_availability([test_entry, test_entry2])
 
+    def _add_root_hub_servo_pairs(self, count=2):
+        """Add (servo_v4p1, ccd_cr50) pairs directly behind root hub 1."""
+        for i in range(count):
+            suffix = chr(ord("a") + i)
+            for offset, (dev_type, serial) in enumerate(
+                (("servo_v4p1", "v4-%s" % suffix), ("ccd_cr50", "ccd-%s" % suffix))
+            ):
+                port = 2 * i + 1 + offset
+                add_fake_usb_entry(
+                    usb_devices_dir=self._fake_sysfs_usb_path,
+                    root_hub=1,
+                    hub_port_path=str(port),
+                    devnum=port,
+                    busnum=1,
+                    serial=serial,
+                    vid=dev_templates.get_vid(dev_type),
+                    pid=dev_templates.get_pid(dev_type),
+                )
+
+    def test_discover_servos_multiple_root_hub_servos_solo_noboard(self):
+        """Discovering a hub servo among multiple on same root hub pulls only itself."""
+        self._add_root_hub_servo_pairs(count=2)
+        for target_serial in ("v4-a", "v4-b"):
+            devopts = empty_devopts()
+            devopts.serialname = target_serial
+            finder = dev_finder.ServoDeviceFinder(
+                [devopts],
+                empty_devopts,
+                ServoDeviceHierarchy(),
+                Scratch(),
+                dev_finder.ServoDeviceDiscoveryMode.FULL_AUTO,
+                self._testing_choose_device,
+            )
+            entries = finder.discover_servos()
+            self.assertEqual([e.serial for e in entries], [target_serial])
+            main_dev = finder.choose_main_device(entries)
+            self.assertEqual(main_dev, entries[0])
+            finder.generate_prefixes(entries, main_dev)
+            self.assertEqual(
+                sorted(entries[0].devopts.prefix),
+                ["", "main", "root", "servo_v4p1"],
+            )
+
+    def test_discover_servos_multiple_root_hub_servos_explicit_pair(self):
+        """Explicit hub servo and CCD on shared root hub bind into one cluster."""
+        self._add_root_hub_servo_pairs(count=2)
+        for mode in (
+            dev_finder.ServoDeviceDiscoveryMode.MIN_AUTO,
+            dev_finder.ServoDeviceDiscoveryMode.FULL_AUTO,
+        ):
+            devopts_v4 = empty_devopts()
+            devopts_v4.serialname = "v4-b"
+            devopts_ccd = empty_devopts()
+            devopts_ccd.serialname = "ccd-b"
+            finder = dev_finder.ServoDeviceFinder(
+                [devopts_v4, devopts_ccd],
+                empty_devopts,
+                ServoDeviceHierarchy(),
+                Scratch(),
+                mode,
+                self._testing_choose_device,
+            )
+            entries = finder.discover_servos()
+            self.assertEqual(len(entries), 2)
+            v4_entry = next(e for e in entries if e.serial == "v4-b")
+            ccd_entry = next(e for e in entries if e.serial == "ccd-b")
+            self.assertEqual(ccd_entry.cluster_root, v4_entry)
+            self.assertIn(ccd_entry, v4_entry.cluster_members)
+            main_dev = finder.choose_main_device(entries)
+            self.assertEqual(main_dev, ccd_entry)
+            finder.generate_prefixes(entries, main_dev)
+            self.assertIn("root", v4_entry.devopts.prefix)
+            self.assertIn("main", ccd_entry.devopts.prefix)
+            self.assertNotIn("root", ccd_entry.devopts.prefix)
+
+    def test_discover_servos_multiple_root_hub_servos_competing_hubs_in_invocation(
+        self,
+    ):
+        """Multiple requested hub servos on same root hub leave child unclustered."""
+        self._add_root_hub_servo_pairs(count=2)
+        opts = []
+        for serial in ("v4-a", "v4-b", "ccd-b"):
+            devopts = empty_devopts()
+            devopts.serialname = serial
+            opts.append(devopts)
+        finder = dev_finder.ServoDeviceFinder(
+            opts,
+            empty_devopts,
+            ServoDeviceHierarchy(),
+            Scratch(),
+            dev_finder.ServoDeviceDiscoveryMode.FULL_AUTO,
+            self._testing_choose_device,
+        )
+        entries = finder.discover_servos()
+        self.assertEqual(len(entries), 3)
+        by_serial = {e.serial: e for e in entries}
+        self.assertEqual(by_serial["ccd-b"].cluster_root, by_serial["ccd-b"])
+        self.assertEqual(by_serial["v4-a"].cluster_members, {by_serial["v4-a"]})
+        self.assertEqual(by_serial["v4-b"].cluster_members, {by_serial["v4-b"]})
+
+    def _discover_by_serial(self, opts):
+        """Run FULL_AUTO discovery for explicit opts and return {serial: entry}."""
+        finder = dev_finder.ServoDeviceFinder(
+            opts,
+            empty_devopts,
+            ServoDeviceHierarchy(),
+            Scratch(),
+            dev_finder.ServoDeviceDiscoveryMode.FULL_AUTO,
+            self._testing_choose_device,
+        )
+        return {e.serial: e for e in finder.discover_servos()}
+
+    def test_discover_servos_paired_propagates_board_and_model_from_hub(self):
+        """Hub servo board and model propagate to paired CCD without those flags."""
+        self._add_root_hub_servo_pairs(count=2)
+        devopts_v4 = empty_devopts()
+        devopts_v4.serialname = "v4-b"
+        devopts_v4.board = "brya"
+        devopts_v4.board_supplied_by_user = True
+        devopts_v4.model = "volmar"
+        devopts_v4.model_supplied_by_user = True
+        devopts_ccd = empty_devopts()
+        devopts_ccd.serialname = "ccd-b"
+
+        by_serial = self._discover_by_serial([devopts_v4, devopts_ccd])
+        ccd_opts = by_serial["ccd-b"].devopts
+        self.assertEqual(ccd_opts.board, "brya")
+        self.assertTrue(getattr(ccd_opts, "board_supplied_by_user", False))
+        self.assertEqual(ccd_opts.model, "volmar")
+        self.assertTrue(getattr(ccd_opts, "model_supplied_by_user", False))
+
+    def test_discover_servos_paired_propagates_noboard_from_hub(self):
+        """Hub servo --noboard propagates to paired CCD without model/nomodel."""
+        self._add_root_hub_servo_pairs(count=2)
+        devopts_v4 = empty_devopts()
+        devopts_v4.serialname = "v4-b"
+        devopts_v4.noboard = True
+        devopts_v4.noboard_supplied_by_user = True
+        devopts_ccd = empty_devopts()
+        devopts_ccd.serialname = "ccd-b"
+
+        by_serial = self._discover_by_serial([devopts_v4, devopts_ccd])
+        ccd_opts = by_serial["ccd-b"].devopts
+        self.assertTrue(ccd_opts.noboard)
+        self.assertTrue(getattr(ccd_opts, "noboard_supplied_by_user", False))
+        self.assertEqual(ccd_opts.board, "")
+        self.assertEqual(ccd_opts.model, "")
+        self.assertFalse(ccd_opts.nomodel)
+        self.assertFalse(hasattr(ccd_opts, "model_supplied_by_user"))
+        self.assertFalse(hasattr(ccd_opts, "nomodel_supplied_by_user"))
+
+    def test_discover_servos_paired_reverse_propagates_board_and_nomodel_from_ccd(
+        self,
+    ):
+        """CCD board and --nomodel reverse-propagate to paired hub servo."""
+        self._add_root_hub_servo_pairs(count=2)
+        devopts_v4 = empty_devopts()
+        devopts_v4.serialname = "v4-b"
+        devopts_ccd = empty_devopts()
+        devopts_ccd.serialname = "ccd-b"
+        devopts_ccd.board = "brya"
+        devopts_ccd.board_supplied_by_user = True
+        devopts_ccd.nomodel = True
+        devopts_ccd.nomodel_supplied_by_user = True
+
+        by_serial = self._discover_by_serial([devopts_v4, devopts_ccd])
+        v4_opts = by_serial["v4-b"].devopts
+        self.assertEqual(v4_opts.board, "brya")
+        self.assertTrue(getattr(v4_opts, "board_supplied_by_user", False))
+        self.assertTrue(v4_opts.nomodel)
+        self.assertTrue(getattr(v4_opts, "nomodel_supplied_by_user", False))
+
+    def test_discover_servos_paired_same_board_model_and_override_guards(self):
+        """Model propagates only for matching boards; explicit flags are preserved."""
+        self._add_root_hub_servo_pairs(count=2)
+
+        with self.subTest("same_board_inherits_model"):
+            devopts_v4 = empty_devopts()
+            devopts_v4.serialname = "v4-b"
+            devopts_v4.board = "brya"
+            devopts_v4.model = "volmar"
+            devopts_ccd = empty_devopts()
+            devopts_ccd.serialname = "ccd-b"
+            devopts_ccd.board = "brya"
+            by_serial = self._discover_by_serial([devopts_v4, devopts_ccd])
+            self.assertEqual(by_serial["ccd-b"].devopts.model, "volmar")
+
+        with self.subTest("explicit_noboard_blocks_hub_board_and_model"):
+            devopts_v4 = empty_devopts()
+            devopts_v4.serialname = "v4-b"
+            devopts_v4.board = "brya"
+            devopts_v4.model = "volmar"
+            devopts_ccd = empty_devopts()
+            devopts_ccd.serialname = "ccd-b"
+            devopts_ccd.noboard = True
+            by_serial = self._discover_by_serial([devopts_v4, devopts_ccd])
+            self.assertTrue(by_serial["ccd-b"].devopts.noboard)
+            self.assertEqual(by_serial["ccd-b"].devopts.board, "")
+            self.assertEqual(by_serial["ccd-b"].devopts.model, "")
+
+        with self.subTest("different_board_blocks_model_leak"):
+            devopts_v4 = empty_devopts()
+            devopts_v4.serialname = "v4-b"
+            devopts_v4.board = "brya"
+            devopts_v4.model = "volmar"
+            devopts_ccd = empty_devopts()
+            devopts_ccd.serialname = "ccd-b"
+            devopts_ccd.board = "rex"
+            by_serial = self._discover_by_serial([devopts_v4, devopts_ccd])
+            self.assertEqual(by_serial["ccd-b"].devopts.board, "rex")
+            self.assertEqual(by_serial["ccd-b"].devopts.model, "")
+
+        with self.subTest("noboard_does_not_leak_nomodel_from_child"):
+            devopts_v4 = empty_devopts()
+            devopts_v4.serialname = "v4-b"
+            devopts_v4.noboard = True
+            devopts_ccd = empty_devopts()
+            devopts_ccd.serialname = "ccd-b"
+            devopts_ccd.nomodel = True
+            by_serial = self._discover_by_serial([devopts_v4, devopts_ccd])
+            self.assertTrue(by_serial["v4-b"].devopts.noboard)
+            self.assertFalse(by_serial["v4-b"].devopts.nomodel)
+
+        with self.subTest("noboard_does_not_leak_nomodel_from_hub"):
+            devopts_v4 = empty_devopts()
+            devopts_v4.serialname = "v4-b"
+            devopts_v4.nomodel = True
+            devopts_ccd = empty_devopts()
+            devopts_ccd.serialname = "ccd-b"
+            devopts_ccd.noboard = True
+            by_serial = self._discover_by_serial([devopts_v4, devopts_ccd])
+            self.assertTrue(by_serial["ccd-b"].devopts.noboard)
+            self.assertFalse(by_serial["ccd-b"].devopts.nomodel)
+
+    def test_discover_servos_paired_conflicting_children_reverse_guards(self):
+        """Conflicting children do not reverse-propagate board or model onto hub."""
+        self._add_root_hub_servo_pairs(count=2)
+        add_fake_usb_entry(
+            usb_devices_dir=self._fake_sysfs_usb_path,
+            root_hub=1,
+            hub_port_path="5",
+            devnum=5,
+            busnum=1,
+            serial="micro-b",
+            vid=dev_templates.get_vid("servo_micro"),
+            pid=dev_templates.get_pid("servo_micro"),
+        )
+
+        with self.subTest("conflicting_child_boards"):
+            devopts_v4 = empty_devopts()
+            devopts_v4.serialname = "v4-b"
+            devopts_ccd = empty_devopts()
+            devopts_ccd.serialname = "ccd-b"
+            devopts_ccd.board = "brya"
+            devopts_micro = empty_devopts()
+            devopts_micro.serialname = "micro-b"
+            devopts_micro.board = "rex"
+            by_serial = self._discover_by_serial(
+                [devopts_v4, devopts_ccd, devopts_micro]
+            )
+            self.assertEqual(by_serial["v4-b"].devopts.board, "")
+            self.assertFalse(by_serial["v4-b"].devopts.noboard)
+
+        with self.subTest("same_board_conflicting_child_models"):
+            devopts_v4 = empty_devopts()
+            devopts_v4.serialname = "v4-b"
+            devopts_ccd = empty_devopts()
+            devopts_ccd.serialname = "ccd-b"
+            devopts_ccd.board = "brya"
+            devopts_ccd.model = "volmar"
+            devopts_micro = empty_devopts()
+            devopts_micro.serialname = "micro-b"
+            devopts_micro.board = "brya"
+            devopts_micro.model = "omnigrid"
+            by_serial = self._discover_by_serial(
+                [devopts_v4, devopts_ccd, devopts_micro]
+            )
+            self.assertEqual(by_serial["v4-b"].devopts.board, "brya")
+            self.assertEqual(by_serial["v4-b"].devopts.model, "")
+
+    def test_discover_servos_single_root_hub_explicit_pair_propagates_board_opts(
+        self,
+    ):
+        """Explicit hub and CCD on a single-hub root bus also propagate board opts."""
+        self._add_root_hub_servo_pairs(count=1)
+        devopts_v4 = empty_devopts()
+        devopts_v4.serialname = "v4-a"
+        devopts_v4.board = "brya"
+        devopts_v4.board_supplied_by_user = True
+        devopts_v4.model = "volmar"
+        devopts_v4.model_supplied_by_user = True
+        devopts_ccd = empty_devopts()
+        devopts_ccd.serialname = "ccd-a"
+
+        by_serial = self._discover_by_serial([devopts_v4, devopts_ccd])
+        ccd_opts = by_serial["ccd-a"].devopts
+        self.assertEqual(ccd_opts.board, "brya")
+        self.assertTrue(getattr(ccd_opts, "board_supplied_by_user", False))
+        self.assertEqual(ccd_opts.model, "volmar")
+        self.assertTrue(getattr(ccd_opts, "model_supplied_by_user", False))
+
 
 class MockScratch(Scratch):
     def get_all_entries(self):
@@ -830,6 +1131,8 @@ def empty_devopts():
     new_opts = argparse.Namespace()
     for opt in ["board", "model"]:
         setattr(new_opts, opt, "")
+    for opt in ["noboard", "nomodel"]:
+        setattr(new_opts, opt, False)
     for opt in [
         "vendor",
         "product",

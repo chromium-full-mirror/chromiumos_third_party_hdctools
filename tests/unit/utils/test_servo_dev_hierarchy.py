@@ -707,6 +707,114 @@ class TestServoDeviceHierarchy(unittest.TestCase):
         assert 1 == len(most_prioritized_devs)
         assert test_entry in most_prioritized_devs
 
+    def _add_root_hub_servo_pairs(self, count=2):
+        """Add (servo_v4p1, ccd_cr50) pairs directly behind root hub 1."""
+        pairs = []
+        for i in range(1, count + 1):
+            v4_id = (
+                dev_templates.get_vid("servo_v4p1"),
+                dev_templates.get_pid("servo_v4p1"),
+                "v4p1-%d" % i,
+            )
+            ccd_id = (
+                dev_templates.get_vid("ccd_cr50"),
+                dev_templates.get_pid("ccd_cr50"),
+                "ccd-%d" % i,
+            )
+            for offset, (vid, pid, serial) in enumerate((v4_id, ccd_id)):
+                port = 2 * i - 1 + offset
+                add_fake_usb_entry(
+                    usb_devices_dir=self._fake_sysfs_usb_path,
+                    root_hub=1,
+                    hub_port_path=str(port),
+                    devnum=port,
+                    busnum=1,
+                    serial=serial,
+                    vid=vid,
+                    pid=pid,
+                )
+            pairs.append((v4_id, ccd_id))
+        return pairs
+
+    def test_single_root_hub_servo_clusters_ccd(self):
+        """Single hub servo directly behind a root hub clusters flat CCD device."""
+        pairs = self._add_root_hub_servo_pairs(count=1)
+        v4_id, ccd_id = pairs[0]
+        hierarchy = ServoDeviceHierarchy()
+        v4_entry = hierarchy.get_entry(*v4_id)
+        ccd_entry = hierarchy.get_entry(*ccd_id)
+        self.assertEqual(len(hierarchy.get_cluster(*v4_id)), 2)
+        self.assertEqual(ccd_entry.cluster_root, v4_entry)
+        self.assertEqual(len(list(hierarchy.get_cluster_root_servos())), 1)
+        self.assertEqual(len(list(hierarchy.get_cluster_non_root_servos())), 1)
+
+    def test_multiple_root_hub_servos_skip_ambiguous_clustering(self):
+        """Multiple hub servos on same root hub skip ambiguous auto-clustering."""
+        self._add_root_hub_servo_pairs(count=2)
+        hierarchy = ServoDeviceHierarchy()
+        self.assertEqual(len(list(hierarchy.get_cluster_root_servos())), 4)
+        self.assertEqual(len(list(hierarchy.get_cluster_non_root_servos())), 0)
+        for dev in hierarchy.get_all_entries().values():
+            self.assertTrue(dev.is_cluster_root())
+            self.assertEqual(dev.cluster_members, {dev})
+
+    def test_assign_cluster_root_updates_sets_and_validates(self):
+        """assign_cluster_root binds entry to root servo and validates invariants."""
+        pairs = self._add_root_hub_servo_pairs(count=2)
+        v4_1_id, ccd_1_id = pairs[0]
+        v4_2_id, ccd_2_id = pairs[1]
+        hierarchy = ServoDeviceHierarchy()
+        v4_1 = hierarchy.get_entry(*v4_1_id)
+        ccd_1 = hierarchy.get_entry(*ccd_1_id)
+        v4_2 = hierarchy.get_entry(*v4_2_id)
+        ccd_2 = hierarchy.get_entry(*ccd_2_id)
+
+        detached_v4 = ServoDeviceEntry(*v4_2_id, dev_path="1-9")
+        detached_v4.set_cluster_root(detached_v4)
+        detached_ccd = ServoDeviceEntry(*ccd_2_id, dev_path="1-10")
+        detached_ccd.set_cluster_root(detached_ccd)
+
+        for bad_root in (None, detached_v4):
+            with self.assertRaisesRegex(
+                ServoDeviceHierarchyError, "Proposed root_servo .* is not in"
+            ):
+                hierarchy.assign_cluster_root(ccd_2, bad_root)
+        for bad_entry in (None, detached_ccd):
+            with self.assertRaisesRegex(
+                ServoDeviceHierarchyError, "Entry .* is not in"
+            ):
+                hierarchy.assign_cluster_root(bad_entry, v4_2)
+        for pair in ((ccd_2, ccd_1), (v4_1, v4_2), (v4_2, v4_2)):
+            with self.assertRaisesRegex(
+                ServoDeviceHierarchyError, "Expected hub root_servo and non-hub entry"
+            ):
+                hierarchy.assign_cluster_root(*pair)
+
+        hierarchy.assign_cluster_root(ccd_2, v4_2)
+        self.assertEqual(ccd_2.cluster_root, v4_2)
+        self.assertEqual(v4_2.cluster_members, {v4_2, ccd_2})
+        roots = set(hierarchy.get_cluster_root_servos())
+        non_roots = set(hierarchy.get_cluster_non_root_servos())
+        self.assertEqual(roots & non_roots, set())
+        self.assertEqual(roots | non_roots, set(hierarchy.get_all_entries().values()))
+        self.assertIn(ccd_2, non_roots)
+        self.assertIn(v4_2, roots)
+
+        with self.assertRaisesRegex(
+            ServoDeviceHierarchyError, "is not a singleton cluster root"
+        ):
+            hierarchy.assign_cluster_root(ccd_2, v4_2)
+
+        v4_non_root = ServoDeviceEntry(
+            vid=dev_templates.get_vid("servo_v4p1"),
+            pid=dev_templates.get_pid("servo_v4p1"),
+            serial="v4p1-nonroot",
+            dev_path="1-8",
+        )
+        hierarchy.add_entry(v4_non_root)
+        with self.assertRaisesRegex(ServoDeviceHierarchyError, "is not a cluster root"):
+            hierarchy.assign_cluster_root(ccd_1, v4_non_root)
+
 
 class TestServoDeviceEntry(unittest.TestCase):
     """Test ServoDeviceEntry class logic."""

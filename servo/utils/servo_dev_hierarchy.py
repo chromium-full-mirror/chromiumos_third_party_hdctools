@@ -266,11 +266,26 @@ class ServoDeviceHierarchy:
             all_servo_devs.append(entry)
             if entry.dev_template.HUB_SERVO:
                 hub_servos.append(entry)
+
+        hub_stub_counts = collections.Counter(
+            h.hub_stub for h in hub_servos if h.hub_stub is not None
+        )
+        for hub_stub, count in hub_stub_counts.items():
+            if count > 1:
+                self._logger.warning(
+                    "Multiple hub servos share hub stub %s; skipping automatic "
+                    "cluster pairing on that hub. Pass '--- -s <serial>' to "
+                    "pair a DUT controller.",
+                    hub_stub,
+                )
+
         # Go over the devices that are not hub servos, and see if they belong
         # to a cluster by checking if they have a hub for them.
         for a_servo in all_servo_devs:
             for hub_servo in hub_servos:
                 if a_servo == hub_servo:
+                    continue
+                if hub_stub_counts[hub_servo.hub_stub] > 1:
                     continue
                 # if a servo has an internal hub, then we want to test if the
                 # internal hub hangs directly on some other hub
@@ -290,6 +305,36 @@ class ServoDeviceHierarchy:
                 # No parent hub servo found, so this servo is a root servo.
                 a_servo.set_cluster_root(a_servo)
                 self._cluster_root_servos[a_servo.id] = a_servo
+
+    def assign_cluster_root(self, entry, root_servo):
+        """Assign root_servo as the cluster root for an unclustered entry."""
+        if root_servo is None or self._dev_by_id.get(root_servo.id) is not root_servo:
+            raise ServoDeviceHierarchyError(
+                "Proposed root_servo %r is not in this hierarchy." % root_servo
+            )
+        if entry is None or self._dev_by_id.get(entry.id) is not entry:
+            raise ServoDeviceHierarchyError(
+                "Entry %r is not in this hierarchy." % entry
+            )
+        if not root_servo.dev_template.HUB_SERVO or entry.dev_template.HUB_SERVO:
+            raise ServoDeviceHierarchyError(
+                "Expected hub root_servo and non-hub entry, got %r and %r."
+                % (root_servo, entry)
+            )
+        if not root_servo.is_cluster_root():
+            raise ServoDeviceHierarchyError(
+                "Proposed root_servo %r is not a cluster root." % root_servo
+            )
+        if not entry.is_cluster_root() or entry.cluster_members != {entry}:
+            raise ServoDeviceHierarchyError(
+                "Entry %r is not a singleton cluster root." % entry
+            )
+
+        entry.cluster_members.clear()
+        entry.cluster_root = None
+        self._cluster_root_servos.pop(entry.id, None)
+        entry.set_cluster_root(root_servo)
+        self._cluster_non_root_servos[entry.id] = entry
 
     def add_entry(self, entry):
         """Add a ServoDeviceEntry to hierarchy."""

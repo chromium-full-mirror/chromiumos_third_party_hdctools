@@ -16,6 +16,7 @@ from servo.common import servo_dev_templates
 from servo.core import recovery
 from servo.utils import scratch
 from servo.utils import servo_dev_hierarchy
+from servo.utils.usb_hierarchy import Hierarchy as UsbHierarchy
 
 
 # Timeout in seconds of user interactive menu
@@ -188,9 +189,175 @@ class ServoDeviceFinder:
                     self._complete_devopts(dev_entry.cluster_root, dev_entry)
                     devices.add(dev_entry.cluster_root)
 
+        self._pair_explicit_shared_hub_devices(devices)
+        self._propagate_cluster_board_opts(devices)
+
         dev_list = list(devices)
         self.validate_device_availability(dev_list)
         return dev_list
+
+    def _pair_explicit_shared_hub_devices(self, devices):
+        """Pair explicit devices sharing a hub when one hub servo is requested."""
+        hub_roots = [
+            d
+            for d in sorted(devices)
+            if d.dev_template.HUB_SERVO and d.is_cluster_root() and d.hub_stub
+        ]
+        stub_counts = collections.Counter(h.hub_stub for h in hub_roots)
+        for stub, count in stub_counts.items():
+            if count > 1:
+                self._logger.warning(
+                    "Multiple hub servos on stub %s were passed in invocation; "
+                    "skipping automatic pairing on that stub.",
+                    stub,
+                )
+        for hub_servo in hub_roots:
+            if stub_counts[hub_servo.hub_stub] != 1:
+                continue
+            for dev in sorted(devices):
+                if (
+                    not dev.dev_template.HUB_SERVO
+                    and dev.is_cluster_root()
+                    and dev.cluster_members == {dev}
+                    and UsbHierarchy.dev_direct_on_hub_port_from_sysfs(
+                        hub_servo.hub_stub, dev.dev_path
+                    )
+                ):
+                    self._dev_hierarchy.assign_cluster_root(dev, hub_servo)
+
+    def _propagate_cluster_board_opts(self, devices):
+        """Propagate board/model options across all hub clusters in devices."""
+        sorted_devs = sorted(devices)
+        for hub_servo in sorted_devs:
+            if not (hub_servo.dev_template.HUB_SERVO and hub_servo.is_cluster_root()):
+                continue
+            non_hub_children = [
+                d
+                for d in sorted_devs
+                if not d.dev_template.HUB_SERVO and d.cluster_root == hub_servo
+            ]
+            self._propagate_paired_board_opts(hub_servo, non_hub_children)
+
+    @staticmethod
+    def _propagate_missing_board_opts(dst_opts, src_opts):
+        """Propagate missing board/model/noboard/nomodel flags to dst_opts."""
+        dst_has_board = bool(
+            getattr(dst_opts, "board", "") or getattr(dst_opts, "noboard", False)
+        )
+        if not dst_has_board:
+            if getattr(src_opts, "board", ""):
+                dst_opts.board = src_opts.board
+                if getattr(src_opts, "board_supplied_by_user", False):
+                    dst_opts.board_supplied_by_user = True
+            elif getattr(src_opts, "noboard", False):
+                dst_opts.noboard = True
+                if getattr(src_opts, "noboard_supplied_by_user", False):
+                    dst_opts.noboard_supplied_by_user = True
+
+        dst_board = getattr(dst_opts, "board", "")
+        dst_has_model = bool(
+            getattr(dst_opts, "model", "") or getattr(dst_opts, "nomodel", False)
+        )
+        same_board = (
+            bool(dst_board)
+            and dst_board == getattr(src_opts, "board", "")
+            and not getattr(dst_opts, "noboard", False)
+            and not getattr(src_opts, "noboard", False)
+        )
+        if not dst_has_model and same_board:
+            if getattr(src_opts, "model", ""):
+                dst_opts.model = src_opts.model
+                if getattr(src_opts, "model_supplied_by_user", False):
+                    dst_opts.model_supplied_by_user = True
+            elif getattr(src_opts, "nomodel", False):
+                dst_opts.nomodel = True
+                if getattr(src_opts, "nomodel_supplied_by_user", False):
+                    dst_opts.nomodel_supplied_by_user = True
+
+    @staticmethod
+    def _propagate_children_board_to_hub(hub_opts, child_opts):
+        """Propagate unambiguous board/noboard from children to hub_opts."""
+        hub_has_board = bool(
+            getattr(hub_opts, "board", "") or getattr(hub_opts, "noboard", False)
+        )
+        if hub_has_board:
+            return
+        board_choices = {
+            (getattr(opts, "board", ""), bool(getattr(opts, "noboard", False)))
+            for opts in child_opts
+            if getattr(opts, "board", "") or getattr(opts, "noboard", False)
+        }
+        if len(board_choices) != 1:
+            return
+        board, noboard = next(iter(board_choices))
+        if board:
+            hub_opts.board = board
+            if any(
+                getattr(opts, "board_supplied_by_user", False)
+                for opts in child_opts
+                if getattr(opts, "board", "") == board
+            ):
+                hub_opts.board_supplied_by_user = True
+        elif noboard:
+            hub_opts.noboard = True
+            if any(
+                getattr(opts, "noboard_supplied_by_user", False)
+                for opts in child_opts
+                if getattr(opts, "noboard", False)
+            ):
+                hub_opts.noboard_supplied_by_user = True
+
+    @staticmethod
+    def _propagate_children_model_to_hub(hub_opts, child_opts):
+        """Propagate unambiguous model/nomodel from children to hub_opts."""
+        hub_board = getattr(hub_opts, "board", "")
+        hub_has_model = bool(
+            getattr(hub_opts, "model", "") or getattr(hub_opts, "nomodel", False)
+        )
+        if not hub_board or getattr(hub_opts, "noboard", False) or hub_has_model:
+            return
+        matching = [
+            opts
+            for opts in child_opts
+            if getattr(opts, "board", "") == hub_board
+            and not getattr(opts, "noboard", False)
+            and (getattr(opts, "model", "") or getattr(opts, "nomodel", False))
+        ]
+        model_choices = {
+            (getattr(opts, "model", ""), bool(getattr(opts, "nomodel", False)))
+            for opts in matching
+        }
+        if len(model_choices) != 1:
+            return
+        model, nomodel = next(iter(model_choices))
+        if model:
+            hub_opts.model = model
+            if any(getattr(opts, "model_supplied_by_user", False) for opts in matching):
+                hub_opts.model_supplied_by_user = True
+        elif nomodel:
+            hub_opts.nomodel = True
+            if any(
+                getattr(opts, "nomodel_supplied_by_user", False) for opts in matching
+            ):
+                hub_opts.nomodel_supplied_by_user = True
+
+    @staticmethod
+    def _propagate_paired_board_opts(hub_servo, paired_devs):
+        """Propagate board/model/noboard/nomodel options across a hub cluster."""
+        valid_children = [d for d in paired_devs if d.devopts is not None]
+        if hub_servo.devopts is None or not valid_children:
+            return
+        child_opts = [d.devopts for d in valid_children]
+        ServoDeviceFinder._propagate_children_board_to_hub(
+            hub_servo.devopts, child_opts
+        )
+        ServoDeviceFinder._propagate_children_model_to_hub(
+            hub_servo.devopts, child_opts
+        )
+        for dev in valid_children:
+            ServoDeviceFinder._propagate_missing_board_opts(
+                dev.devopts, hub_servo.devopts
+            )
 
     def _find_one_device(self, vid, pid, serial):
         """Find 1 device given a dev_id (vid, pid, serial) from the device hierarchy.
