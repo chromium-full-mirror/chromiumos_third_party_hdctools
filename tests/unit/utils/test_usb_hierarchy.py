@@ -309,6 +309,27 @@ class TestUsbHierarchy(unittest.TestCase):
         # to the usb device should be returned.
         assert full_dir_no_parent == Hierarchy.get_sysfs_parent_hub_stub(full_dir_valid)
 
+    def test_get_sysfs_parent_hub_stub_root_hub_returns_none(self):
+        """Root hub stubs and empty paths have no parent hub stub."""
+        assert Hierarchy.get_sysfs_parent_hub_stub(None) is None
+        assert Hierarchy.get_sysfs_parent_hub_stub("") is None
+        assert Hierarchy.get_sysfs_parent_hub_stub("1") is None
+        root_hub_full = os.path.join(self._usb_dir, "1")
+        assert Hierarchy.get_sysfs_parent_hub_stub(root_hub_full) is None
+        assert Hierarchy.get_sysfs_parent_hub_stub(root_hub_full + "/") is None
+
+    def test_dev_not_direct_on_self_root_hub_stub(self):
+        """A root hub stub is not a direct child of itself."""
+        root_hub_full = os.path.join(self._usb_dir, "1")
+        assert not Hierarchy.dev_direct_on_hub_port_from_sysfs("1", "1")
+        assert not Hierarchy.dev_direct_on_hub_port_from_sysfs(
+            root_hub_full, root_hub_full
+        )
+        assert Hierarchy.dev_direct_on_hub_port_from_sysfs("1", "1-2")
+        assert Hierarchy.dev_direct_on_hub_port_from_sysfs(
+            root_hub_full, os.path.join(self._usb_dir, "1-2")
+        )
+
     def test_get_parent_hub_stub(self):
         """Retrieving the .../devices/d-[d.d.d.d].d parent hub path stub works."""
         # Define own root hub number instead of using default to verify path name.

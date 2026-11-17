@@ -491,8 +491,12 @@ class Hierarchy:
           sysfs_dev_path: path to a device folder under /sys/bus/usb/devices
 
         Returns:
-          Full path excluding the last hub (this is an invalid path usually)
+          Full path excluding the last hub (this is an invalid path usually),
+          or None if sysfs_dev_path has no parent hub.
         """
+        if not sysfs_dev_path:
+            return None
+
         # Need to ensure that this works whether the passed in path ends in /
         # or not.
         usbdir, dev_path = os.path.split(sysfs_dev_path.rstrip("/"))
@@ -501,7 +505,7 @@ class Hierarchy:
         # If the device is mounted just behind the root hub (b/192534977), with no
         # additional hub, then parent will be None.
         # In that case, we still want to extract the root hub.
-        if not parent:
+        if not parent and "-" in dev_path:
             parent = dev_path.split("-")[0]
 
         return os.path.join(usbdir, parent) if parent else None
