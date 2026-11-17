@@ -191,3 +191,18 @@ class TestUsbImageManager(unittest.TestCase):
         """Test that when usbkey is already set to the requested direction, then no call is made"""
         self.usb_mgr._Set_second_usbkey_direction("servo_sees_usbkey")
         assert mock.call("servo_sees_usbkey") not in servod_set_mock.mock_calls
+
+    def test_get_image_usbkey_dev_root_hub_stub_returns_immediately(self):
+        """Root-hub stubs skip the 30s port probe and return empty string."""
+        self.usb_mgr._image_usbkey_hub_ports = ["2"]
+        with (
+            mock.patch.object(self.usb_mgr, "_SafelySwitchMux"),
+            mock.patch("servo.drv.usb_image_manager.scratch.ConcurrencyGuard"),
+            mock.patch.object(self.usb_mgr, "_driver_client", create=True) as client,
+            mock.patch("servo.drv.usb_image_manager.sys_interface.call") as mock_call,
+            mock.patch("servo.drv.usb_image_manager.time.sleep") as mock_sleep,
+        ):
+            client.GetUSBHubAddress.return_value.response = "/sys/bus/usb/devices/1"
+            self.assertEqual(self.usb_mgr._Get_image_usbkey_dev(), "")
+            mock_call.assert_not_called()
+            mock_sleep.assert_not_called()

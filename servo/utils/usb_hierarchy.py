@@ -314,7 +314,17 @@ class Hierarchy:
         Returns:
           Contents of the file, cast to an int
         """
-        return Hierarchy._read_from_sysfs(sysfs_path, Hierarchy.BUS_FILE, cast=int)
+        try:
+            return Hierarchy._read_from_sysfs(sysfs_path, Hierarchy.BUS_FILE, cast=int)
+        except HierarchyError:
+            norm_path = sysfs_path.rstrip("/")
+            base = os.path.basename(norm_path)
+            if base.isdigit():
+                root_hub_path = os.path.join(os.path.dirname(norm_path), f"usb{base}")
+                return Hierarchy._read_from_sysfs(
+                    root_hub_path, Hierarchy.BUS_FILE, cast=int
+                )
+            raise
 
     @staticmethod
     def vendor_id_from_sysfs(sysfs_path):

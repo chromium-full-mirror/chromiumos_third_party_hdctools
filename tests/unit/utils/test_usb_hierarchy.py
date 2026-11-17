@@ -479,6 +479,28 @@ class TestUsbHierarchy(unittest.TestCase):
         ):
             _unused = Hierarchy.dev_num_from_sysfs(devd)
 
+    def test_bus_num_from_sysfs_root_hub_stub_fallback(self):
+        """Verify bus_num_from_sysfs falls back to usb<N>/busnum for root-hub stubs."""
+        dev_dir = add_fake_usb_entry(
+            usb_devices_dir=self._usb_dir,
+            root_hub=1,
+            hub_port_path="1",
+            devnum=self._devnum,
+            busnum=1,
+        )
+        hub_stub = Hierarchy.get_sysfs_parent_hub_stub(dev_dir)
+        with self.assertRaises(HierarchyError):
+            Hierarchy.bus_num_from_sysfs(hub_stub)
+
+        usb1_dir = os.path.join(self._usb_dir, "usb1")
+        os.makedirs(usb1_dir, exist_ok=True)
+        busnum_file = os.path.join(usb1_dir, Hierarchy.BUS_FILE)
+        with open(busnum_file, "w", encoding="utf-8") as f:
+            f.write("1\n")
+
+        self.assertEqual(Hierarchy.bus_num_from_sysfs(hub_stub), 1)
+        self.assertEqual(Hierarchy.bus_num_from_sysfs("1"), 1)
+
     def test_vendor_id_from_sysfs(self):
         """idVendor is read out correctly and cast to be an int with base 16."""
         # Note: this test is a proxy for all *FromSysfs methods that cast to int:

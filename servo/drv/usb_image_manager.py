@@ -209,6 +209,13 @@ class usbImageManager(hw_driver.HwDriver):
             hub_on_servo = self._driver_client.GetUSBHubAddress().response
             if len(hub_on_servo) == 0:
                 raise UsbImageManagerError("There is no USB hub device connected.")
+            if os.path.basename(hub_on_servo.rstrip("/")).isdigit():
+                self._logger.warning(
+                    "Servo device is attached directly to root hub %s without an "
+                    "intermediate hub; skipping host USB key port probe.",
+                    hub_on_servo,
+                )
+                return ""
             # Image usb is one of the hub ports |self._image_usbkey_hub_ports|
             image_location_candidates = [
                 "%s.%s" % (hub_on_servo, p) for p in self._image_usbkey_hub_ports
