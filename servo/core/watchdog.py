@@ -163,32 +163,34 @@ class DeviceWatchdog(threading.Thread):
                                 )
                             self.disconnect(device)
                             break
-                        # Here, the device is reinit_ok()
-                        # Refresh the device number.
-                        devnums[device.get_id()] = devnum
-                        # Need to remove it from the missing_devices if it was there
-                        # so we know how many are still disconnected.
-                        missing_devices.pop(dev_id, None)
-                        if not missing_devices:
-                            # Once the last missing device has been found again,
-                            # reinitialize them all.
-                            try:
-                                self._servod.reinitialize()
-                            except Exception as e:
-                                # Has to be a broad except because we do not want to
-                                # orphan the watchdog thread. But instead of turning
-                                # down servod instantly, we retry by treating the
-                                # device as still disconnected (e.g. sysfs exists
-                                # but libusb enumeration isn't fully ready yet).
-                                self._logger.debug(
-                                    "Failed to reinit servod (device may not "
-                                    "be fully enumerated yet): %s",
-                                    e,
-                                    exc_info=True,
-                                    stack_info=True,
-                                )
-                                missing_devices[dev_id] = 1
-                                device.disconnect()
+                        # Here, the device is reinit_ok().
+                        # Reinitialize only this device so another missing
+                        # device (e.g. CCD powered off in battery cutoff or
+                        # hibernate) does not deadlock recovery of this device.
+                        try:
+                            device.reinitialize()
+                        except Exception as e:
+                            # Has to be a broad except because we do not want to
+                            # orphan the watchdog thread. But instead of turning
+                            # down servod instantly, we retry by treating the
+                            # device as still disconnected (e.g. sysfs exists
+                            # but libusb enumeration isn't fully ready yet).
+                            self._logger.debug(
+                                "Failed to reinit device %s (device may not "
+                                "be fully enumerated yet): %s",
+                                device,
+                                e,
+                                exc_info=True,
+                                stack_info=True,
+                            )
+                            missing_devices[dev_id] = 1
+                            device.disconnect()
+                        else:
+                            # Refresh the device number and clear missing state
+                            # only after reinitialization succeeds.
+                            devnums[dev_id] = devnum
+                            missing_devices.pop(dev_id, None)
+                            self._logger.info("Reinitialized device - %s.", device)
                 else:
                     # Device was not found.
                     self._logger.debug("Device - %s not found when polling.", device)
