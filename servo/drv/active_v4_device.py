@@ -188,15 +188,19 @@ class activeV4Device(hw_driver.HwDriver):
         if not can_control_cr50.value:
             return False
         flags = self._servod_get(self._ccd_ctrl("cr50_ccd_state_flags"))
-        brdprop = int(self._servod_get(self._ccd_ctrl("cr50_brdprop")), base=16)
         ccd_enabled_flags = {"SPI", "UARTAP+TX", "UARTFPMCU+TX"}
 
-        # If BOARD_EC_CR50_COMM_SUPPORT flag is set in board property,
-        # EC UART might be enabled occasionally regardless of CCD connection or CCD
-        # capability. CCD activeness in this test should not check EC UART status
-        # in this case.
-        if not brdprop & self.BOARD_EC_CR50_COMM_SUPPORT:
+        # Cr50 can temporarily assert UARTEC+TX during EC-EFS2 communication
+        # even when CCD is inactive, so exclude it when BOARD_EC_CR50_COMM_SUPPORT
+        # is set. Ti50 only reports UARTEC+TX when CCD is enabled (and gates
+        # UARTFPMCU+TX behind AP power state starting in 0.X.332), so always
+        # include UARTEC+TX on Ti50.
+        if self._servod_get("gsc_fw_type") == "ti50":
             ccd_enabled_flags.add("UARTEC+TX")
+        else:
+            brdprop = int(self._servod_get(self._ccd_ctrl("cr50_brdprop")), base=16)
+            if not brdprop & self.BOARD_EC_CR50_COMM_SUPPORT:
+                ccd_enabled_flags.add("UARTEC+TX")
 
         return bool(ccd_enabled_flags.intersection(flags.split(" ")))
 
