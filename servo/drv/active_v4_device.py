@@ -211,6 +211,15 @@ class activeV4Device(hw_driver.HwDriver):
                         servod has disabled EC uart, or
           'neither' otherwise.
         """
+        devices = self.get_v4_device_info("usable_devices")
+        if not devices:
+            return "neither"
+        # Single CCD setups have no competing servo-flex controller, so return
+        # the CCD device without probing UART TX flags (which drop in S5/G3 on
+        # Ti50). Single servo-flex setups still probe UART state so _Set_device
+        # can re-enable UARTs and force servo detection.
+        if len(devices) == 1 and not self.V4_DEVICES.get(devices[0], False):
+            return devices[0]
         try:
             using_servo = self._using_servo()
             using_ccd = self._using_ccd()
@@ -226,7 +235,6 @@ class activeV4Device(hw_driver.HwDriver):
             self._logger.warning("No v4 device is enabled.")
             return "neither"
 
-        devices = self.get_v4_device_info("usable_devices")
         for device in devices:
             if using_servo == self.V4_DEVICES[device]:
                 return device
