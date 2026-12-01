@@ -5,9 +5,11 @@
 """Unit tests for servo.drv.active_v4_device."""
 
 import logging
+import types
 import unittest
 from unittest import mock
 
+from servo.common.proto import servo_dev_grpc
 from servo.drv import active_v4_device
 
 
@@ -35,6 +37,8 @@ class TestActiveV4Device(unittest.TestCase):
             queried_ctrls.append(ctrl)
             if ctrl.endswith("cr50_ccd_state_flags"):
                 return "UARTEC+TX UARTFPMCU+TX"
+            if ctrl.endswith("gsc_fw_type"):
+                return "cr50"
             if ctrl.endswith("cr50_brdprop"):
                 return "0x0"
             return ""
@@ -43,12 +47,17 @@ class TestActiveV4Device(unittest.TestCase):
         drv.get_v4_device_info = lambda key: "ccd_gsc_nt" if key == "ccd" else None
 
         # 1. Dual setup with USB CCD connected (GetCcdState().state == 1):
-        #    queries are routed through 'ccd_gsc_nt.cr50_*'.
+        #    GSC console queries are routed through 'ccd_gsc_nt.cr50_*', while
+        #    static echo control 'gsc_fw_type' stays unprefixed.
         drv._driver_client.GetCcdState.return_value = mock.MagicMock(state=1)
         self.assertTrue(drv._using_ccd())
         self.assertEqual(
             queried_ctrls,
-            ["ccd_gsc_nt.cr50_ccd_state_flags", "ccd_gsc_nt.cr50_brdprop"],
+            [
+                "ccd_gsc_nt.cr50_ccd_state_flags",
+                "gsc_fw_type",
+                "ccd_gsc_nt.cr50_brdprop",
+            ],
         )
 
         # 2. Dual setup with DTS mode disabled (GetCcdState().state == 0):
@@ -59,7 +68,7 @@ class TestActiveV4Device(unittest.TestCase):
         self.assertTrue(drv._using_ccd())
         self.assertEqual(
             queried_ctrls,
-            ["cr50_ccd_state_flags", "cr50_brdprop"],
+            ["cr50_ccd_state_flags", "gsc_fw_type", "cr50_brdprop"],
         )
 
         # 3. Single-controller setup without a CCD device:
@@ -69,7 +78,7 @@ class TestActiveV4Device(unittest.TestCase):
         self.assertTrue(drv._using_ccd())
         self.assertEqual(
             queried_ctrls,
-            ["cr50_ccd_state_flags", "cr50_brdprop"],
+            ["cr50_ccd_state_flags", "gsc_fw_type", "cr50_brdprop"],
         )
 
     def test_get_device_empty_usable_devices_returns_neither(self):
@@ -126,6 +135,45 @@ class TestActiveV4Device(unittest.TestCase):
                     ),
                 ):
                     self.assertEqual(drv._Get_device(), expected)
+
+    def test_using_ccd_uartec_tx_handling_for_ti50_vs_cr50(self):
+        """Test UARTEC+TX counts as active on Ti50, but stays gated by brdprop on Cr50."""
+        # Bit 21 (0x200000) is activeV4Device.BOARD_EC_CR50_COMM_SUPPORT.
+        brdprop_with_ec_comm = "0x200042"
+        brdprop_without_ec_comm = "0x0"
+        # (gsc_fw_type, flags, brdprop_hex, expected_using_ccd)
+        cases = [
+            ("ti50", "UARTEC+TX", brdprop_with_ec_comm, True),
+            ("ti50", "UARTAP UARTEC UARTFPMCU", brdprop_with_ec_comm, False),
+            ("cr50", "UARTEC+TX", brdprop_with_ec_comm, False),
+            ("cr50", "UARTEC+TX", brdprop_without_ec_comm, True),
+        ]
+        for fw_type, flags, brdprop, expected in cases:
+            with self.subTest(fw_type=fw_type, flags=flags, brdprop=brdprop):
+                drv = active_v4_device.activeV4Device.__new__(
+                    active_v4_device.activeV4Device
+                )
+                drv._driver_client = mock.create_autospec(
+                    servo_dev_grpc.ServoService, instance=True
+                )
+                drv._driver_client.IsServoHasAttr.return_value = types.SimpleNamespace(
+                    value=True
+                )
+                drv.get_v4_device_info = lambda _key: ""
+
+                controls = {
+                    "cr50_ccd_state_flags": flags,
+                    "gsc_fw_type": fw_type,
+                    "cr50_brdprop": brdprop,
+                }
+
+                def fake_get(ctrl, ctrl_map=controls):
+                    if ctrl not in ctrl_map:
+                        raise AssertionError(f"Unexpected control queried: {ctrl}")
+                    return ctrl_map[ctrl]
+
+                drv._servod_get = fake_get
+                self.assertEqual(drv._using_ccd(), expected)
 
 
 if __name__ == "__main__":
