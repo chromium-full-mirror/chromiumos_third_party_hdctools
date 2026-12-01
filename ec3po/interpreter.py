@@ -470,20 +470,29 @@ def start_loop(interp, shutdown_pipe=None):
                             )
 
                 for fileno, event in events:
-                    if event & select.EPOLLIN and fileno in input_filenos:
-                        ec_uart_pty_fileno = None
+                    ec_uart_pty_fileno = None
+                    if not interp.ec_uart_pty.closed:
                         try:
                             ec_uart_pty_fileno = interp.ec_uart_pty.fileno()
                         except ValueError:
                             interp.logger.debug(
-                                (
-                                    "ec3po interpreter error accessing ecuart_pty, "
-                                    "probably it is closed."
-                                )
+                                "ec3po interpreter error accessing "
+                                "ec_uart_pty, probably it is closed."
                             )
+
+                    if event & select.EPOLLIN and fileno in input_filenos:
+                        is_shutdown_event = (
+                            shutdown_pipe is not None
+                            and fileno == shutdown_pipe.fileno()
+                        )
+                        if (
+                            ec_uart_pty_fileno is None
+                            and not interp.explicitly_disconnected
+                            and not is_shutdown_event
+                        ):
                             interp.logger.debug(
-                                "Reopening closed ec_uart_pty %s automatically on "
-                                "input...",
+                                "Reopening closed ec_uart_pty %s automatically "
+                                "on input...",
                                 interp.ec_uart_pty_name,
                             )
                             try:
@@ -491,14 +500,13 @@ def start_loop(interp, shutdown_pipe=None):
                                     interp.ec_uart_pty_name, "r+b", buffering=0
                                 )
                                 interp.connected = True
-                                interp.explicitly_disconnected = False
                                 ec_uart_pty_fileno = interp.ec_uart_pty.fileno()
                                 if interp.ec_uart_pty not in interp.inputs:
                                     interp.inputs.append(interp.ec_uart_pty)
-                            except OSError as reopen_err:
+                            except OSError as reopen_error:
                                 interp.logger.debug(
                                     "Failed auto-reopening ec_uart_pty: %s",
-                                    reopen_err,
+                                    reopen_error,
                                 )
                         # Handle any debug prints from the EC.
                         if fileno == ec_uart_pty_fileno:
