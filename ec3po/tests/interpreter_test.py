@@ -5,13 +5,19 @@
 
 """Unit tests for the EC-3PO interpreter."""
 
+import builtins
 import logging
+import select
 import tempfile
 import unittest
 from unittest import mock
 
 from ec3po import interpreter
 from ec3po import threadproc_shim
+
+
+# Arbitrary non-colliding file descriptor for a mocked reopened EC UART PTY.
+_REOPENED_PTY_FILENO = 100
 
 
 def get_builtins(func):
@@ -419,6 +425,100 @@ class TestUARTDisconnection(unittest.TestCase):
         while not self.itpr.ec_cmd_queue.empty():
             queued.append(self.itpr.ec_cmd_queue.get())
         self.assertEqual(b"fakedisconnect 100 2000\n", b"".join(queued))
+
+    @mock.patch.object(builtins, "open", autospec=True)
+    @mock.patch.object(select, "epoll", autospec=True)
+    def test_given_disconnected_when_command_arrives_then_pty_stays_closed(
+        self, mock_epoll_constructor, mock_open
+    ):
+        self.cmd_pipe_user.send(b"disconnect")
+        self.itpr.handle_user_data()
+        self.itpr.ec_uart_pty.closed = True
+        self.itpr.ec_uart_pty.fileno.side_effect = ValueError("closed")
+
+        self.cmd_pipe_user.send(b"wdt disable watchdog@4000c000\r")
+        self.cmd_pipe_user.close()
+
+        command_fileno = self.cmd_pipe_itpr.fileno()
+        mock_poller = mock_epoll_constructor.return_value
+        mock_poller.__enter__.return_value = mock_poller
+        mock_poller.poll.side_effect = [
+            [(command_fileno, select.EPOLLIN)],
+            [(command_fileno, select.EPOLLIN)],
+        ]
+
+        interpreter.start_loop(self.itpr)
+
+        mock_open.assert_not_called()
+        self.assertFalse(self.itpr.connected)
+        self.assertTrue(self.itpr.explicitly_disconnected)
+        self.assertEqual(0, self.itpr.ec_cmd_queue.qsize())
+
+    @mock.patch.object(builtins, "open", autospec=True)
+    @mock.patch.object(select, "epoll", autospec=True)
+    def test_given_unexpected_close_when_command_arrives_then_pty_reopens(
+        self, mock_epoll_constructor, mock_open
+    ):
+        self.itpr.inputs.remove(self.itpr.ec_uart_pty)
+        self.itpr.ec_uart_pty.closed = True
+        self.itpr.ec_uart_pty.fileno.side_effect = ValueError("closed")
+
+        reopened_pty = mock.MagicMock()
+        reopened_pty.closed = False
+        reopened_pty.fileno.return_value = _REOPENED_PTY_FILENO
+        mock_open.return_value = reopened_pty
+
+        self.cmd_pipe_user.send(b"help\r")
+        self.cmd_pipe_user.close()
+
+        command_fileno = self.cmd_pipe_itpr.fileno()
+        mock_poller = mock_epoll_constructor.return_value
+        mock_poller.__enter__.return_value = mock_poller
+        mock_poller.poll.side_effect = [
+            [(command_fileno, select.EPOLLIN)],
+            [(command_fileno, select.EPOLLIN)],
+        ]
+
+        interpreter.start_loop(self.itpr)
+
+        mock_open.assert_called_once_with(self.tempfile.name, "r+b", buffering=0)
+        self.assertTrue(self.itpr.connected)
+        self.assertFalse(self.itpr.explicitly_disconnected)
+        self.assertIs(self.itpr.ec_uart_pty, reopened_pty)
+        self.assertEqual(b"help\r", self.itpr.ec_cmd_queue.get_nowait())
+
+    @mock.patch.object(builtins, "open", autospec=True)
+    @mock.patch.object(select, "epoll", autospec=True)
+    def test_given_disconnected_when_reconnect_sent_then_pty_reopens(
+        self, mock_epoll_constructor, mock_open
+    ):
+        self.cmd_pipe_user.send(b"disconnect")
+        self.itpr.handle_user_data()
+        self.itpr.ec_uart_pty.closed = True
+        self.itpr.ec_uart_pty.fileno.side_effect = ValueError("closed")
+
+        reopened_pty = mock.MagicMock()
+        reopened_pty.closed = False
+        reopened_pty.fileno.return_value = _REOPENED_PTY_FILENO
+        mock_open.return_value = reopened_pty
+
+        self.cmd_pipe_user.send(b"reconnect")
+        self.cmd_pipe_user.close()
+
+        command_fileno = self.cmd_pipe_itpr.fileno()
+        mock_poller = mock_epoll_constructor.return_value
+        mock_poller.__enter__.return_value = mock_poller
+        mock_poller.poll.side_effect = [
+            [(command_fileno, select.EPOLLIN)],
+            [(command_fileno, select.EPOLLIN)],
+        ]
+
+        interpreter.start_loop(self.itpr)
+
+        mock_open.assert_called_once_with(self.tempfile.name, "r+b", buffering=0)
+        self.assertTrue(self.itpr.connected)
+        self.assertFalse(self.itpr.explicitly_disconnected)
+        self.assertIs(self.itpr.ec_uart_pty, reopened_pty)
 
 
 if __name__ == "__main__":
