@@ -2,6 +2,9 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import ast
+import logging
+import re
 from unittest import mock
 
 import pytest
@@ -303,3 +306,494 @@ def test_servo_usb_handler(unused_mock_channel, mock_service_class, _mock_sleep)
         handler.arrow_down()
         handler.arrow_up()
         handler.close()
+
+
+def _make_chrome_ec_handler(mock_service_class, base_board=""):
+    mock_service = mock.Mock()
+    mock_service.GetBaseBoard.return_value.response = base_board
+    mock_service_class.return_value = mock_service
+    return keyboard_handlers.ChromeECHandler(("localhost", 9999))
+
+
+def _expected_regexp(command):
+    return repr(
+        [
+            re.escape(command),
+            keyboard_handlers.ChromeECHandler._EC_UART_PROMPT_REGEXP,
+        ]
+    )
+
+
+def test_chrome_ec_prompt_regexp():
+    regex_list = ast.literal_eval(_expected_regexp("kbpress 0 2 1"))
+    assert isinstance(regex_list, list)
+    assert len(regex_list) == 2
+
+    cmd_pattern = re.compile(regex_list[0])
+    assert cmd_pattern.search("> kbpress 0 2 1\r\n")
+    assert not cmd_pattern.search("\r\n> ")
+
+    pattern = re.compile(regex_list[1])
+
+    # Legacy EC, interleaved log before prompt, Zephyr EC, older Zephyr EC,
+    # and tokenized Zephyr EC (where ec3po strips "~").
+    for sample in (
+        "> ",
+        "\r\n> ",
+        "[> 249.533169 HC 0x08]\r\n",
+        "ec:~> ",
+        "ec:> ",
+        "ec:~$ ",
+        "ec:$ ",
+        "uart:~$ ",
+        "uart:$ ",
+        "uart:~> ",
+    ):
+        assert pattern.search(sample), f"expected prompt match for {sample!r}"
+
+    # Power-state transition arrows, Zephyr log severity tags, and comparison
+    # operators must not match as a shell prompt.
+    for sample in (
+        "[0.252902 power state 5 = G3->S5]\r\n",
+        "(S3->S0)\r\n",
+        "[00:00:01.234,000] <inf> kb: init\r\n",
+        "[00:10:01.100,000] <dbg> ap_pwrseq: Power state: S0 --> S0S0ix\r\n",
+        "[00:00:02.000,000] <wrn> usb: retry\r\n",
+        "[00:00:03.000,000] <err> ec: timeout\r\n",
+        "a => b",
+        "a >= b",
+        "a >> b",
+        ">> ",
+        "a > b",
+    ):
+        assert not pattern.search(sample), f"unexpected prompt match for {sample!r}"
+
+
+@pytest.mark.parametrize("base_board", ["", "test_board"])
+@mock.patch("servo.common.utils.keyboard_handlers.servo_dev_grpc.ServoService")
+@mock.patch("servo.common.utils.keyboard_handlers.GrpcClient.create_grpc_channel")
+def test_chrome_ec_handler_send_command_verifies_prompt(
+    unused_mock_channel, mock_service_class, base_board
+):
+    handler = _make_chrome_ec_handler(mock_service_class, base_board=base_board)
+    prefix = f"{base_board}_" if base_board else ""
+    regexp_ctrl = f"{prefix}ec_uart_regexp"
+    cmd_ctrl = f"{prefix}ec_uart_cmd"
+    multicmd_ctrl = f"{prefix}ec_uart_multicmd"
+    events = []
+
+    with mock.patch.object(
+        handler,
+        "_servod_set",
+        side_effect=lambda ctrl, val: events.append(("set", ctrl, val)),
+    ), mock.patch(
+        "servo.common.utils.keyboard_handlers.time.sleep",
+        side_effect=lambda secs: events.append(("sleep", secs)),
+    ):
+        handler.ctrl_d(0.1)
+
+    assert events == [
+        ("set", multicmd_ctrl, "chan save;chan 1"),
+        ("set", regexp_ctrl, _expected_regexp("kbpress 0 2 1")),
+        ("set", cmd_ctrl, "kbpress 0 2 1"),
+        ("set", regexp_ctrl, "None"),
+        ("set", regexp_ctrl, _expected_regexp("kbpress 2 4 1")),
+        ("set", cmd_ctrl, "kbpress 2 4 1"),
+        ("set", regexp_ctrl, "None"),
+        ("set", multicmd_ctrl, "chan restore"),
+        ("sleep", 0.1),
+        ("set", multicmd_ctrl, "chan save;chan 1"),
+        ("set", regexp_ctrl, _expected_regexp("kbpress 0 2 0")),
+        ("set", cmd_ctrl, "kbpress 0 2 0"),
+        ("set", regexp_ctrl, "None"),
+        ("set", regexp_ctrl, _expected_regexp("kbpress 2 4 0")),
+        ("set", cmd_ctrl, "kbpress 2 4 0"),
+        ("set", regexp_ctrl, "None"),
+        ("set", multicmd_ctrl, "chan restore"),
+    ]
+
+
+@mock.patch("servo.common.utils.keyboard_handlers.servo_dev_grpc.ServoService")
+@mock.patch("servo.common.utils.keyboard_handlers.GrpcClient.create_grpc_channel")
+def test_chrome_ec_handler_send_command_reset_error_does_not_mask(
+    unused_mock_channel, mock_service_class, caplog
+):
+    handler = _make_chrome_ec_handler(mock_service_class)
+    calls = []
+
+    def fake_servod_set(control, value):
+        calls.append((control, value))
+        if control == "ec_uart_cmd":
+            raise keyboard_handlers.HwDriverError("cmd failed")
+        if control == "ec_uart_regexp" and value == "None":
+            raise keyboard_handlers.HwDriverError("reset failed")
+
+    with caplog.at_level(logging.WARNING), mock.patch.object(
+        handler, "_servod_set", side_effect=fake_servod_set
+    ):
+        with pytest.raises(keyboard_handlers.HwDriverError, match="cmd failed"):
+            handler._send_command("kbpress 0 2 1")
+
+    assert calls == [
+        ("ec_uart_regexp", _expected_regexp("kbpress 0 2 1")),
+        ("ec_uart_cmd", "kbpress 0 2 1"),
+        ("ec_uart_regexp", "None"),
+    ]
+    assert "Failed to reset ec_uart_regexp to None" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("failing_cmd", "err_msg", "expected_cmds"),
+    [
+        (
+            "kbpress 0 2 1",
+            "prompt lost after press",
+            ["kbpress 0 2 1", "kbpress 0 2 0"],
+        ),
+        (
+            "kbpress 2 4 1",
+            "CCD USB disconnected",
+            ["kbpress 0 2 1", "kbpress 2 4 1", "kbpress 0 2 0", "kbpress 2 4 0"],
+        ),
+    ],
+)
+@mock.patch("servo.common.utils.keyboard_handlers.time.sleep")
+@mock.patch("servo.common.utils.keyboard_handlers.servo_dev_grpc.ServoService")
+@mock.patch("servo.common.utils.keyboard_handlers.GrpcClient.create_grpc_channel")
+def test_chrome_ec_handler_press_failure_clears_keys(
+    unused_mock_channel,
+    mock_service_class,
+    _mock_sleep,
+    failing_cmd,
+    err_msg,
+    expected_cmds,
+):
+    handler = _make_chrome_ec_handler(mock_service_class)
+    calls = []
+
+    def fake_servod_set(control, value):
+        calls.append((control, value))
+        if control == "ec_uart_cmd" and value == failing_cmd:
+            raise keyboard_handlers.HwDriverError(err_msg)
+
+    with mock.patch.object(handler, "_servod_set", side_effect=fake_servod_set):
+        with pytest.raises(keyboard_handlers.HwDriverError, match=err_msg):
+            handler.ctrl_d(0.1)
+
+    sent_cmds = [val for ctrl, val in calls if ctrl == "ec_uart_cmd"]
+    assert sent_cmds == expected_cmds
+    multicmds = [val for ctrl, val in calls if ctrl == "ec_uart_multicmd"]
+    assert multicmds == ["chan save;chan 1", "chan 1", "chan restore"]
+    last_cmd = expected_cmds[-1]
+    assert calls[-4:] == [
+        ("ec_uart_regexp", _expected_regexp(last_cmd)),
+        ("ec_uart_cmd", last_cmd),
+        ("ec_uart_regexp", "None"),
+        ("ec_uart_multicmd", "chan restore"),
+    ]
+    # Verify ec_uart_regexp was also restored to "None" right after the failing cmd.
+    fail_idx = calls.index(("ec_uart_cmd", failing_cmd))
+    assert calls[fail_idx + 1] == ("ec_uart_regexp", "None")
+
+
+@mock.patch("servo.common.utils.keyboard_handlers.time.sleep")
+@mock.patch("servo.common.utils.keyboard_handlers.servo_dev_grpc.ServoService")
+@mock.patch("servo.common.utils.keyboard_handlers.GrpcClient.create_grpc_channel")
+def test_chrome_ec_handler_limit_channel_failure_skips_clear_and_restore(
+    unused_mock_channel, mock_service_class, mock_sleep
+):
+    handler = _make_chrome_ec_handler(mock_service_class)
+    calls = []
+
+    def fake_servod_set(control, value):
+        calls.append((control, value))
+        raise keyboard_handlers.HwDriverError("CCD disconnected before send")
+
+    with mock.patch.object(handler, "_servod_set", side_effect=fake_servod_set):
+        with pytest.raises(
+            keyboard_handlers.HwDriverError, match="CCD disconnected before send"
+        ):
+            handler.ctrl_d(0.1)
+
+    assert calls == [("ec_uart_multicmd", "chan save;chan 1")]
+    mock_sleep.assert_not_called()
+
+
+@mock.patch("servo.common.utils.keyboard_handlers.time.sleep")
+@mock.patch("servo.common.utils.keyboard_handlers.servo_dev_grpc.ServoService")
+@mock.patch("servo.common.utils.keyboard_handlers.GrpcClient.create_grpc_channel")
+def test_chrome_ec_handler_release_limit_channel_failure_clears_keys(
+    unused_mock_channel, mock_service_class, mock_sleep
+):
+    handler = _make_chrome_ec_handler(mock_service_class)
+    limit_calls = 0
+    calls = []
+
+    def fake_servod_set(control, value):
+        nonlocal limit_calls
+        calls.append((control, value))
+        if control == "ec_uart_multicmd" and value == "chan save;chan 1":
+            limit_calls += 1
+            if limit_calls in (2, 3):
+                raise keyboard_handlers.HwDriverError("release chan limit failed")
+
+    with mock.patch.object(handler, "_servod_set", side_effect=fake_servod_set):
+        with pytest.raises(
+            keyboard_handlers.HwDriverError, match="release chan limit failed"
+        ):
+            handler.ctrl_d(0.1)
+
+    sent_cmds = [val for ctrl, val in calls if ctrl == "ec_uart_cmd"]
+    assert sent_cmds == [
+        "kbpress 0 2 1",
+        "kbpress 2 4 1",
+        "kbpress 0 2 0",
+        "kbpress 2 4 0",
+    ]
+    multicmds = [val for ctrl, val in calls if ctrl == "ec_uart_multicmd"]
+    assert multicmds == [
+        "chan save;chan 1",
+        "chan restore",
+        "chan save;chan 1",
+        "chan save;chan 1",
+        "chan save;chan 1",
+        "chan restore",
+    ]
+    assert mock_sleep.call_args_list == [
+        mock.call(0.1),
+        mock.call(keyboard_handlers.ChromeECHandler._CLEAR_KEYS_RETRY_DELAY_S),
+    ]
+
+
+@mock.patch("servo.common.utils.keyboard_handlers.time.sleep")
+@mock.patch("servo.common.utils.keyboard_handlers.servo_dev_grpc.ServoService")
+@mock.patch("servo.common.utils.keyboard_handlers.GrpcClient.create_grpc_channel")
+def test_chrome_ec_handler_press_restore_failure_preserves_saved_channels(
+    unused_mock_channel, mock_service_class, _mock_sleep, caplog
+):
+    handler = _make_chrome_ec_handler(mock_service_class)
+    restore_calls = 0
+    multicmds = []
+
+    def fake_servod_set(control, value):
+        nonlocal restore_calls
+        if control == "ec_uart_multicmd":
+            multicmds.append(value)
+            if value == "chan restore":
+                restore_calls += 1
+                if restore_calls == 1:
+                    raise keyboard_handlers.HwDriverError("transient restore error")
+
+    with caplog.at_level(logging.WARNING), mock.patch.object(
+        handler, "_servod_set", side_effect=fake_servod_set
+    ):
+        handler.ctrl_d(0.1)
+
+    assert multicmds == [
+        "chan save;chan 1",
+        "chan restore",
+        "chan 1",
+        "chan restore",
+    ]
+    assert "Failed to restore EC console channels" in caplog.text
+
+
+@mock.patch("servo.common.utils.keyboard_handlers.time.sleep")
+@mock.patch("servo.common.utils.keyboard_handlers.servo_dev_grpc.ServoService")
+@mock.patch("servo.common.utils.keyboard_handlers.GrpcClient.create_grpc_channel")
+def test_chrome_ec_handler_restore_channel_error_does_not_mask(
+    unused_mock_channel, mock_service_class, _mock_sleep, caplog
+):
+    handler = _make_chrome_ec_handler(mock_service_class)
+
+    def fake_servod_set(control, value):
+        if control == "ec_uart_cmd" and value == "kbpress 2 4 1":
+            raise keyboard_handlers.HwDriverError("press failed")
+        if control == "ec_uart_multicmd" and value == "chan restore":
+            raise keyboard_handlers.HwDriverError("restore failed")
+
+    with caplog.at_level(logging.WARNING), mock.patch.object(
+        handler, "_servod_set", side_effect=fake_servod_set
+    ):
+        with pytest.raises(keyboard_handlers.HwDriverError, match="press failed"):
+            handler.ctrl_d(0.1)
+
+    assert "Failed to restore EC console channels" in caplog.text
+
+
+@mock.patch("servo.common.utils.keyboard_handlers.time.sleep")
+@mock.patch("servo.common.utils.keyboard_handlers.servo_dev_grpc.ServoService")
+@mock.patch("servo.common.utils.keyboard_handlers.GrpcClient.create_grpc_channel")
+def test_chrome_ec_handler_second_regexp_failure_clears_keys(
+    unused_mock_channel, mock_service_class, mock_sleep
+):
+    handler = _make_chrome_ec_handler(mock_service_class)
+    calls = []
+
+    def fake_servod_set(control, value):
+        calls.append((control, value))
+        if control == "ec_uart_regexp" and value == _expected_regexp("kbpress 2 4 1"):
+            raise keyboard_handlers.HwDriverError("CCD disconnected on second key")
+
+    with mock.patch.object(handler, "_servod_set", side_effect=fake_servod_set):
+        with pytest.raises(
+            keyboard_handlers.HwDriverError, match="CCD disconnected on second key"
+        ):
+            handler.ctrl_d(0.1)
+
+    sent_cmds = [val for ctrl, val in calls if ctrl == "ec_uart_cmd"]
+    assert sent_cmds == ["kbpress 0 2 1", "kbpress 0 2 0", "kbpress 2 4 0"]
+    assert calls[-4:] == [
+        ("ec_uart_regexp", _expected_regexp("kbpress 2 4 0")),
+        ("ec_uart_cmd", "kbpress 2 4 0"),
+        ("ec_uart_regexp", "None"),
+        ("ec_uart_multicmd", "chan restore"),
+    ]
+    mock_sleep.assert_not_called()
+
+
+@mock.patch("servo.common.utils.keyboard_handlers.time.sleep")
+@mock.patch("servo.common.utils.keyboard_handlers.servo_dev_grpc.ServoService")
+@mock.patch("servo.common.utils.keyboard_handlers.GrpcClient.create_grpc_channel")
+def test_chrome_ec_handler_release_failure_retries_clear_keys(
+    unused_mock_channel, mock_service_class, mock_sleep
+):
+    handler = _make_chrome_ec_handler(mock_service_class)
+    calls = []
+    release_02_calls = 0
+    release_24_calls = 0
+
+    def fake_servod_set(control, value):
+        nonlocal release_02_calls, release_24_calls
+        calls.append((control, value))
+        if control == "ec_uart_cmd":
+            if value == "kbpress 0 2 0":
+                release_02_calls += 1
+                if release_02_calls == 1:
+                    raise keyboard_handlers.HwDriverError("release timed out")
+            if value == "kbpress 2 4 0":
+                release_24_calls += 1
+                if release_24_calls == 1:
+                    raise keyboard_handlers.HwDriverError("still reconnecting")
+
+    with mock.patch.object(handler, "_servod_set", side_effect=fake_servod_set):
+        with pytest.raises(keyboard_handlers.HwDriverError, match="release timed out"):
+            handler.ctrl_d(0.1)
+
+    sent_cmds = [val for ctrl, val in calls if ctrl == "ec_uart_cmd"]
+    assert sent_cmds == [
+        "kbpress 0 2 1",
+        "kbpress 2 4 1",
+        "kbpress 0 2 0",
+        "kbpress 0 2 0",
+        "kbpress 2 4 0",
+        "kbpress 2 4 0",
+    ]
+    assert calls[-2:] == [
+        ("ec_uart_regexp", "None"),
+        ("ec_uart_multicmd", "chan restore"),
+    ]
+    assert mock_sleep.call_args_list == [
+        mock.call(0.1),
+        mock.call(keyboard_handlers.ChromeECHandler._CLEAR_KEYS_RETRY_DELAY_S),
+    ]
+
+
+@mock.patch("servo.common.utils.keyboard_handlers.time.sleep")
+@mock.patch("servo.common.utils.keyboard_handlers.servo_dev_grpc.ServoService")
+@mock.patch("servo.common.utils.keyboard_handlers.GrpcClient.create_grpc_channel")
+def test_chrome_ec_handler_second_release_failure_only_retries_remaining_key(
+    unused_mock_channel, mock_service_class, mock_sleep
+):
+    handler = _make_chrome_ec_handler(mock_service_class)
+    release_24_calls = 0
+    sent_cmds = []
+
+    def fake_servod_set(control, value):
+        nonlocal release_24_calls
+        if control == "ec_uart_cmd":
+            sent_cmds.append(value)
+            if value == "kbpress 2 4 0":
+                release_24_calls += 1
+                if release_24_calls == 1:
+                    raise keyboard_handlers.HwDriverError("second release failed")
+
+    with mock.patch.object(handler, "_servod_set", side_effect=fake_servod_set):
+        with pytest.raises(
+            keyboard_handlers.HwDriverError, match="second release failed"
+        ):
+            handler.ctrl_d(0.1)
+
+    assert sent_cmds == [
+        "kbpress 0 2 1",
+        "kbpress 2 4 1",
+        "kbpress 0 2 0",
+        "kbpress 2 4 0",
+        "kbpress 2 4 0",
+    ]
+    assert mock_sleep.call_args_list == [mock.call(0.1)]
+
+
+@mock.patch("servo.common.utils.keyboard_handlers.time.sleep")
+@mock.patch("servo.common.utils.keyboard_handlers.servo_dev_grpc.ServoService")
+@mock.patch("servo.common.utils.keyboard_handlers.GrpcClient.create_grpc_channel")
+def test_chrome_ec_handler_clear_keys_exhausted_preserves_original_error(
+    unused_mock_channel, mock_service_class, mock_sleep
+):
+    handler = _make_chrome_ec_handler(mock_service_class)
+    sent_cmds = []
+
+    def fake_servod_set(control, value):
+        if control == "ec_uart_cmd":
+            sent_cmds.append(value)
+            if value == "kbpress 0 2 0":
+                if len(sent_cmds) == 3:
+                    raise keyboard_handlers.HwDriverError("original release error")
+                raise keyboard_handlers.HwDriverError("clear failed")
+
+    with mock.patch.object(handler, "_servod_set", side_effect=fake_servod_set):
+        with pytest.raises(
+            keyboard_handlers.HwDriverError, match="original release error"
+        ):
+            handler.ctrl_d(0.1)
+
+    assert sent_cmds == [
+        "kbpress 0 2 1",
+        "kbpress 2 4 1",
+        "kbpress 0 2 0",
+        *["kbpress 0 2 0"] * keyboard_handlers.ChromeECHandler._CLEAR_KEYS_MAX_ATTEMPTS,
+    ]
+    assert mock_sleep.call_args_list == [
+        mock.call(0.1),
+        *[
+            mock.call(keyboard_handlers.ChromeECHandler._CLEAR_KEYS_RETRY_DELAY_S)
+            for _ in range(
+                keyboard_handlers.ChromeECHandler._CLEAR_KEYS_MAX_ATTEMPTS - 1
+            )
+        ],
+    ]
+
+
+@mock.patch("servo.common.utils.keyboard_handlers.servo_dev_grpc.ServoService")
+@mock.patch("servo.common.utils.keyboard_handlers.GrpcClient.create_grpc_channel")
+def test_chrome_ec_handler_invalid_key_does_not_clear(
+    unused_mock_channel, mock_service_class
+):
+    handler = _make_chrome_ec_handler(mock_service_class)
+    with mock.patch.object(handler, "_servod_set") as mock_set:
+        with pytest.raises(KeyError):
+            handler._press_and_release_keys(["<ctrl_l>", "<nonexistent>"])
+    mock_set.assert_not_called()
+
+
+@mock.patch("servo.common.utils.keyboard_handlers.time.sleep")
+@mock.patch("servo.common.utils.keyboard_handlers.servo_dev_grpc.ServoService")
+@mock.patch("servo.common.utils.keyboard_handlers.GrpcClient.create_grpc_channel")
+def test_chrome_ec_handler_empty_keys_is_noop(
+    unused_mock_channel, mock_service_class, mock_sleep
+):
+    handler = _make_chrome_ec_handler(mock_service_class)
+    with mock.patch.object(handler, "_servod_set") as mock_set:
+        handler._press_and_release_keys([])
+    mock_set.assert_not_called()
+    mock_sleep.assert_not_called()

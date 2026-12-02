@@ -9,6 +9,7 @@
 
 import json
 import logging
+import re
 import time
 
 from google.protobuf import json_format
@@ -516,6 +517,15 @@ class ChromeECHandler(_BaseHandler):
         "<left>": (7, 12),
     }
 
+    # Match an EC shell prompt (legacy "> ", Zephyr "ec:~> ", older Zephyr
+    # "ec:~$ " / "uart:~$ ", including with "~" stripped by ec3po
+    # detokenization) while ignoring "->" arrows and Zephyr "<inf>"/"<err>"
+    # log tags.
+    _EC_UART_PROMPT_REGEXP = r"(?:^|[\r\n\[])>(?!>)|(?:ec|uart):~?[>$]"
+    _EC_COMMAND_CHANNEL_MASK = "1"
+    _CLEAR_KEYS_MAX_ATTEMPTS = 3
+    _CLEAR_KEYS_RETRY_DELAY_S = 0.5
+
     def __init__(self, grpc_core_addr):
         """Sets up the servo communication infrastructure.
 
@@ -527,21 +537,114 @@ class ChromeECHandler(_BaseHandler):
         if base_board:
             self._ec_uart_regexp = base_board + "_ec_uart_regexp"
             self._ec_uart_cmd = base_board + "_ec_uart_cmd"
+            self._ec_uart_multicmd = base_board + "_ec_uart_multicmd"
         else:
             self._ec_uart_regexp = "ec_uart_regexp"
             self._ec_uart_cmd = "ec_uart_cmd"
+            self._ec_uart_multicmd = "ec_uart_multicmd"
         self.open()
 
-    def _send_command(self, command):
-        """Send command through UART.
+    def _limit_ec_channels(self, save=True):
+        """Silence asynchronous EC log channels while keeping command output.
 
-        This function opens UART pty when called, and then command is sent
-        through UART.
+        @param save: When True, save the current channel mask before limiting so
+            _restore_ec_channels() can restore it. Pass False while channels are
+            already limited so retries never overwrite the saved mask with the
+            command-only mask.
+        """
+        # Console floods during boot, dev-mode transitions, fastboot, or
+        # charger/PD events can split the echoed kbpress command or shell prompt
+        # across log lines. Restricting to the command channel matches ec.py /
+        # simple_ec.py.
+        cmds = (
+            "chan save;chan %s" % self._EC_COMMAND_CHANNEL_MASK
+            if save
+            else "chan %s" % self._EC_COMMAND_CHANNEL_MASK
+        )
+        self._servod_set(self._ec_uart_multicmd, cmds)
+
+    def _restore_ec_channels(self):
+        """Best-effort restore of EC console channels saved by _limit_ec_channels.
+
+        @return True if 'chan restore' was sent without error, False otherwise.
+        """
+        try:
+            self._servod_set(self._ec_uart_multicmd, "chan restore")
+            return True
+        except Exception as err:
+            self._logger.warning("Failed to restore EC console channels: %s", err)
+            return False
+
+    def _send_command(self, command):
+        """Send command through UART and wait for the EC shell prompt.
+
+        This function opens UART pty when called, sends the command through
+        UART, waits for the echoed command and an EC shell prompt, and restores
+        ec_uart_regexp to "None" afterward.
 
         @param command: The command to send.
         """
-        self._servod_set(self._ec_uart_regexp, "None")
-        self._servod_set(self._ec_uart_cmd, command)
+        # Require the command echo before the shell prompt so a delayed prompt
+        # from PtyDriver._flush() cannot mask a dropped command during USB/CCD
+        # disconnects.
+        regexp = repr([re.escape(command), self._EC_UART_PROMPT_REGEXP])
+        self._servod_set(self._ec_uart_regexp, regexp)
+        try:
+            self._servod_set(self._ec_uart_cmd, command)
+        finally:
+            # Best-effort reset so cleanup errors do not mask a command failure.
+            try:
+                self._servod_set(self._ec_uart_regexp, "None")
+            except Exception as err:
+                self._logger.warning(
+                    "Failed to reset %s to None: %s", self._ec_uart_regexp, err
+                )
+
+    def _clear_keys(self, key_coords, channels_saved=False):
+        """Best-effort retry releasing simulated keys on failure.
+
+        Releases each coordinate explicitly with 'kbpress <col> <row> 0' so
+        cleanup works on all EC firmware generations, including pre-2025 ECs
+        that do not support 'kbpress clear'.
+
+        @param key_coords: Iterable of (row, col) coordinates to release.
+        @param channels_saved: Whether 'chan save' has already been issued for
+            the current operation without a matching 'chan restore'.
+        @return Updated channels_saved flag indicating whether the caller should
+            run _restore_ec_channels().
+        """
+        remaining = list(key_coords)
+        # Retry briefly so transient CCD USB disconnects (which typically
+        # re-enumerate within ~1s) still release any simulated key left latched
+        # in the EC.
+        for attempt in range(1, self._CLEAR_KEYS_MAX_ATTEMPTS + 1):
+            try:
+                # Re-apply the command-only mask so recovery after an EC reset
+                # or sysjump stays quiet, saving the mask only if the caller has
+                # not already saved it.
+                self._limit_ec_channels(save=not channels_saved)
+                channels_saved = True
+                while remaining:
+                    row, col = remaining[0]
+                    self._send_command("kbpress %d %d 0" % (col, row))
+                    remaining.pop(0)
+                return channels_saved
+            except Exception as err:
+                self._logger.warning(
+                    "Failed to release simulated EC keys %s (attempt %d/%d): %s",
+                    remaining,
+                    attempt,
+                    self._CLEAR_KEYS_MAX_ATTEMPTS,
+                    err,
+                )
+                if attempt < self._CLEAR_KEYS_MAX_ATTEMPTS:
+                    time.sleep(self._CLEAR_KEYS_RETRY_DELAY_S)
+        self._logger.error(
+            "Unable to release simulated EC keys %s after %d attempts.",
+            remaining,
+            self._CLEAR_KEYS_MAX_ATTEMPTS,
+        )
+        return channels_saved
 
     def _press_and_release_keys(self, keys, press_secs=""):
         """Simulate a key combination press and release.
@@ -553,17 +656,52 @@ class ChromeECHandler(_BaseHandler):
         """
         if press_secs == "":
             press_secs = self.SERVO_KEY_PRESS_DELAY
-        for key in keys:
-            # Send EC command: kbpress col row pressed
-            self._send_command(
-                "kbpress %d %d 1" % (self.KEY_MATRIX[key][1], self.KEY_MATRIX[key][0])
-            )
-        time.sleep(press_secs)
-        for key in keys:
-            # Send EC command: kbpress col row pressed
-            self._send_command(
-                "kbpress %d %d 0" % (self.KEY_MATRIX[key][1], self.KEY_MATRIX[key][0])
-            )
+        # Resolve keys before touching EC console state so KeyError is a no-op.
+        key_coords = [self.KEY_MATRIX[key] for key in keys]
+        if not key_coords:
+            return
+        pending_release = []
+        channels_limited = False
+
+        try:
+            # Limit channels per press/release phase rather than across
+            # press_secs so long holds do not suppress EC console logs or lose
+            # the channel mask across an EC RO->RW sysjump during the hold.
+            self._limit_ec_channels()
+            channels_limited = True
+            for row, col in key_coords:
+                coord = (row, col)
+                # Track each key before pressing so even a lost prompt after
+                # the EC latched the press is released during cleanup.
+                if coord not in pending_release:
+                    pending_release.append(coord)
+                # Send EC command: kbpress col row pressed
+                self._send_command("kbpress %d %d 1" % (col, row))
+            if self._restore_ec_channels():
+                channels_limited = False
+
+            time.sleep(press_secs)
+
+            self._limit_ec_channels(save=not channels_limited)
+            channels_limited = True
+            for row, col in key_coords:
+                # Send EC command: kbpress col row pressed
+                self._send_command("kbpress %d %d 0" % (col, row))
+                if (row, col) in pending_release:
+                    pending_release.remove((row, col))
+        except Exception:
+            # A failure once any kbpress command has been attempted (including
+            # a lost prompt after the EC already latched a key press) can leave
+            # a simulated key stuck across AP reboots; release every
+            # un-released key before propagating the original error.
+            if pending_release:
+                channels_limited = self._clear_keys(
+                    pending_release, channels_saved=channels_limited
+                )
+            raise
+        finally:
+            if channels_limited:
+                self._restore_ec_channels()
 
     def ctrl_d(self, press_secs=""):
         """Simulate Ctrl-d simultaneous button presses."""
