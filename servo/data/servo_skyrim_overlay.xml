@@ -22,9 +22,9 @@
       <content>
         <item key="macro_map">
           <item key="1">
-            <item>ec_uart_regexp:None</item>
-            <item>ec_uart_cmd:reboot cancel</item>
-            <item>ec_uart_cmd:apshutdown</item>
+            <item>active.ec_uart_regexp:None</item>
+            <item>active.ec_uart_cmd:reboot cancel</item>
+            <item>active.ec_uart_cmd:apshutdown</item>
             <item>sleep:5</item>
             <!-- Disconnect consoles to prevent TT congestion -->
             <item>cpu_ec3po_interp_connect:off</item>

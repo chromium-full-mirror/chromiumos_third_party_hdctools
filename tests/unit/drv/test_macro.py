@@ -1,6 +1,8 @@
 # Copyright 2026 The ChromiumOS Authors
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
+from collections.abc import Mapping, Sequence
+from unittest import mock
 import unittest.mock
 from unittest.mock import MagicMock
 from unittest.mock import patch
@@ -8,6 +10,39 @@ from unittest.mock import patch
 from servo.common.proto.servo_dev_pb2 import BoolResponse
 from servo.drv.hw_driver import HwDriverError
 from servo.drv.macro import macro
+
+
+# Placeholder gRPC address passed to macro driver instances in unit tests.
+_TEST_GRPC_ADDRESS = ("localhost", 9999)
+
+
+def _create_content_macro(
+    steps_by_state: Mapping[str, Sequence[str]],
+    command_mode: str = "set",
+) -> macro:
+    """Creates a macro driver configured via XML <content> macro_map.
+
+    Args:
+        steps_by_state: Mapping from macro state name to sub-control strings.
+        command_mode: Driver mode ('set' or 'get').
+
+    Returns:
+        Configured macro driver instance with a mocked interface.
+    """
+    params = {
+        "cmd": command_mode,
+        "CONTENT": {
+            "macro_map": {
+                state: list(steps) for state, steps in steps_by_state.items()
+            },
+        },
+    }
+    return macro(
+        grpc_core_addr=_TEST_GRPC_ADDRESS,
+        grpc_data_addr=_TEST_GRPC_ADDRESS,
+        interface=MagicMock(),
+        params=params,
+    )
 
 
 class TestMacro(unittest.TestCase):
@@ -54,3 +89,262 @@ class TestMacro(unittest.TestCase):
     def test_set_invalid_state(self):
         with self.assertRaises(HwDriverError):
             self.instance._set("invalid_state")
+
+    @mock.patch.object(macro, "_servod_has_control", autospec=True)
+    @mock.patch.object(macro, "_servod_get", autospec=True)
+    @mock.patch.object(macro, "_servod_set", autospec=True)
+    def test_given_ccd_active_when_set_then_caches_prefix_and_routes_to_ccd(
+        self,
+        mock_servod_set: mock.MagicMock,
+        mock_servod_get: mock.MagicMock,
+        mock_servod_has_control: mock.MagicMock,
+    ) -> None:
+        driver = _create_content_macro(
+            {
+                "on": [
+                    "active.ec_uart_regexp:None",
+                    "active.ec_uart_cmd:reboot cancel",
+                    "active.ec_uart_cmd:apshutdown",
+                    "sleep:5",
+                    "active.ec_uart_cmd:gpioset en_s5_rails 1",
+                ],
+            }
+        )
+        available_controls = frozenset(
+            {
+                "active_dut_controller",
+                "ccd_cr50.ec_uart_regexp",
+                "ccd_cr50.ec_uart_cmd",
+                "sleep",
+            }
+        )
+
+        def has_control(_driver: macro, control: str) -> bool:
+            return control in available_controls
+
+        mock_servod_has_control.side_effect = has_control
+        mock_servod_get.return_value = "ccd_cr50"
+
+        driver._set("on")
+
+        mock_servod_get.assert_called_once_with(driver, "active_dut_controller")
+        mock_servod_set.assert_has_calls(
+            [
+                mock.call(driver, "ccd_cr50.ec_uart_regexp", "None"),
+                mock.call(driver, "ccd_cr50.ec_uart_cmd", "reboot cancel"),
+                mock.call(driver, "ccd_cr50.ec_uart_cmd", "apshutdown"),
+                mock.call(driver, "sleep", "5"),
+                mock.call(driver, "ccd_cr50.ec_uart_cmd", "gpioset en_s5_rails 1"),
+            ]
+        )
+
+    @mock.patch.object(macro, "_servod_has_control", autospec=True)
+    @mock.patch.object(macro, "_servod_get", autospec=True)
+    @mock.patch.object(macro, "_servod_set", autospec=True)
+    def test_given_no_active_controller_when_set_then_uses_main_device(
+        self,
+        mock_servod_set: mock.MagicMock,
+        mock_servod_get: mock.MagicMock,
+        mock_servod_has_control: mock.MagicMock,
+    ) -> None:
+        driver = _create_content_macro({"on": ["active.ec_uart_cmd:apshutdown"]})
+        available_controls = frozenset({"ec_uart_cmd"})
+
+        def has_control(_driver: macro, control: str) -> bool:
+            return control in available_controls
+
+        mock_servod_has_control.side_effect = has_control
+
+        driver._set("on")
+
+        mock_servod_get.assert_not_called()
+        mock_servod_set.assert_called_once_with(driver, "ec_uart_cmd", "apshutdown")
+
+    @mock.patch.object(macro, "_servod_has_control", autospec=True)
+    @mock.patch.object(macro, "_servod_get", autospec=True)
+    @mock.patch.object(macro, "_servod_set", autospec=True)
+    def test_given_neither_active_when_set_then_uses_main_device(
+        self,
+        mock_servod_set: mock.MagicMock,
+        mock_servod_get: mock.MagicMock,
+        mock_servod_has_control: mock.MagicMock,
+    ) -> None:
+        driver = _create_content_macro({"on": ["active.ec_uart_cmd:apshutdown"]})
+        available_controls = frozenset({"active_dut_controller", "ec_uart_cmd"})
+
+        def has_control(_driver: macro, control: str) -> bool:
+            return control in available_controls
+
+        mock_servod_has_control.side_effect = has_control
+        mock_servod_get.return_value = "neither"
+
+        driver._set("on")
+
+        mock_servod_get.assert_called_once_with(driver, "active_dut_controller")
+        mock_servod_set.assert_called_once_with(driver, "ec_uart_cmd", "apshutdown")
+
+    @mock.patch.object(macro, "_servod_has_control", autospec=True)
+    @mock.patch.object(macro, "_servod_get", autospec=True)
+    @mock.patch.object(macro, "_servod_set", autospec=True)
+    def test_given_suffixed_device_when_set_then_uses_active_prefix(
+        self,
+        mock_servod_set: mock.MagicMock,
+        mock_servod_get: mock.MagicMock,
+        mock_servod_has_control: mock.MagicMock,
+    ) -> None:
+        driver = _create_content_macro({"on": ["active.ec_uart_cmd:apshutdown"]})
+        available_controls = frozenset({"active_dut_controller", "active.ec_uart_cmd"})
+
+        def has_control(_driver: macro, control: str) -> bool:
+            return control in available_controls
+
+        mock_servod_has_control.side_effect = has_control
+        mock_servod_get.return_value = "ccd_cr50"
+
+        driver._set("on")
+
+        mock_servod_set.assert_called_once_with(
+            driver, "active.ec_uart_cmd", "apshutdown"
+        )
+
+    @mock.patch.object(macro, "_servod_has_control", autospec=True)
+    @mock.patch.object(macro, "_servod_get", autospec=True)
+    @mock.patch.object(macro, "_servod_set", autospec=True)
+    def test_given_controller_switch_when_set_then_requeries_active(
+        self,
+        mock_servod_set: mock.MagicMock,
+        mock_servod_get: mock.MagicMock,
+        mock_servod_has_control: mock.MagicMock,
+    ) -> None:
+        driver = _create_content_macro(
+            {
+                "on": [
+                    "active.ec_uart_cmd:apshutdown",
+                    "active_dut_controller:ccd_cr50",
+                    "active.ec_uart_cmd:version",
+                ],
+            }
+        )
+        available_controls = frozenset(
+            {
+                "active_dut_controller",
+                "c2d2.ec_uart_cmd",
+                "ccd_cr50.ec_uart_cmd",
+            }
+        )
+
+        def has_control(_driver: macro, control: str) -> bool:
+            return control in available_controls
+
+        mock_servod_has_control.side_effect = has_control
+        mock_servod_get.side_effect = ["c2d2", "ccd_cr50"]
+
+        driver._set("on")
+
+        self.assertEqual(mock_servod_get.call_count, 2)
+        mock_servod_set.assert_has_calls(
+            [
+                mock.call(driver, "c2d2.ec_uart_cmd", "apshutdown"),
+                mock.call(driver, "active_dut_controller", "ccd_cr50"),
+                mock.call(driver, "ccd_cr50.ec_uart_cmd", "version"),
+            ]
+        )
+
+    @mock.patch.object(macro, "_servod_has_control", autospec=True)
+    @mock.patch.object(macro, "_servod_get", autospec=True)
+    def test_given_ccd_active_when_get_then_caches_prefix_and_matches(
+        self,
+        mock_servod_get: mock.MagicMock,
+        mock_servod_has_control: mock.MagicMock,
+    ) -> None:
+        driver = _create_content_macro(
+            {
+                "on": [
+                    "active.ec_uart_regexp:None",
+                    "active.ec_uart_cmd:apshutdown",
+                ],
+            },
+            command_mode="get",
+        )
+        available_controls = frozenset(
+            {
+                "active_dut_controller",
+                "ccd_cr50.ec_uart_regexp",
+                "ccd_cr50.ec_uart_cmd",
+            }
+        )
+        value_by_control = {
+            "active_dut_controller": "ccd_cr50",
+            "ccd_cr50.ec_uart_regexp": "None",
+            "ccd_cr50.ec_uart_cmd": "apshutdown",
+        }
+
+        def has_control(_driver: macro, control: str) -> bool:
+            return control in available_controls
+
+        def get_control(_driver: macro, control: str) -> str:
+            return value_by_control[control]
+
+        mock_servod_has_control.side_effect = has_control
+        mock_servod_get.side_effect = get_control
+
+        state = driver._get()
+
+        self.assertEqual(state, "on")
+        active_controller_calls = [
+            call
+            for call in mock_servod_get.call_args_list
+            if call == mock.call(driver, "active_dut_controller")
+        ]
+        self.assertEqual(len(active_controller_calls), 1)
+
+    @mock.patch.object(macro, "_servod_has_control", autospec=True)
+    @mock.patch.object(macro, "_servod_get", autospec=True)
+    @mock.patch.object(macro, "_servod_set", autospec=True)
+    def test_given_leading_step_when_set_then_queries_active_before_steps(
+        self,
+        mock_servod_set: mock.MagicMock,
+        mock_servod_get: mock.MagicMock,
+        mock_servod_has_control: mock.MagicMock,
+    ) -> None:
+        driver = _create_content_macro(
+            {
+                "on": [
+                    "cold_reset:on",
+                    "active.ec_uart_cmd:apshutdown",
+                ],
+            }
+        )
+        available_controls = frozenset(
+            {
+                "active_dut_controller",
+                "cold_reset",
+                "ccd_cr50.ec_uart_cmd",
+            }
+        )
+        events: list[str] = []
+
+        def has_control(_driver: macro, control: str) -> bool:
+            return control in available_controls
+
+        def get_control(_driver: macro, control: str) -> str:
+            events.append(f"get:{control}")
+            return "ccd_cr50"
+
+        def set_control(_driver: macro, control: str, value: str) -> None:
+            events.append(f"set:{control}:{value}")
+
+        mock_servod_has_control.side_effect = has_control
+        mock_servod_get.side_effect = get_control
+        mock_servod_set.side_effect = set_control
+
+        driver._set("on")
+
+        self.assertEqual(
+            events,
+            [
+                "get:active_dut_controller",
+                "set:cold_reset:on",
+                "set:ccd_cr50.ec_uart_cmd:apshutdown",
+            ],
+        )
