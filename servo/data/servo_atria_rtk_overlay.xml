@@ -2,6 +2,45 @@
   <include>
     <name>servo_atria_overlay.xml</name>
   </include>
+  <include>
+    <name>ec_rts5915_quirks.xml</name>
+  </include>
+  <!-- Redefine ccd_cpu_fw_spi after ec_rts5915_quirks.xml to keep Atria's
+       CCD SPI sequence while still disabling the RTS5915 EC watchdog before
+       asserting EC reset (b/585259476). ec_rts5915_quirks.xml otherwise
+       clobbers servo_atria_overlay.xml's ccd_cpu_fw_spi, re-introducing
+       gsc_ecrst_pulse:on (which leaves Atria stuck in G3, b/503083695) and
+       dropping the Ti50 console disconnects (b/502562965). -->
+  <control>
+    <name>ccd_cpu_fw_spi</name>
+    <doc>Enable SPI mode for flashing AP firmware over CCD</doc>
+    <params drv="macro" interface="servo" map="onoff" clobber_ok="full">
+      <content>
+        <item key="macro_map">
+          <item key="1">
+            <!-- [RTK EC] disable watchdog b/502343064, b/585259476 -->
+            <item>ec_watchdog:off</item>
+            <item>gsc_ec_reset:on</item>
+            <item>ap_flash_select:on</item>
+            <!-- Disconnect consoles to prevent TT congestion -->
+            <item>cpu_ec3po_interp_connect:off</item>
+            <item>ec_ec3po_interp_connect:off</item>
+            <item>fpmcu_ec3po_interp_connect:off</item>
+            <item>gsc_ec3po_interp_connect:off</item>
+          </item>
+          <item key="0">
+            <!-- Reconnect consoles first so GSC command works -->
+            <item>cpu_ec3po_interp_connect:on</item>
+            <item>ec_ec3po_interp_connect:on</item>
+            <item>fpmcu_ec3po_interp_connect:on</item>
+            <item>gsc_ec3po_interp_connect:on</item>
+            <item>ap_flash_select:off</item>
+            <item>gsc_ec_reset:off</item>
+          </item>
+        </item>
+      </content>
+    </params>
+  </control>
   <!-- The Realtek EC add-in card (UART for flashing).
        This is for the RVP, not form-factor designs. -->
   <control>
