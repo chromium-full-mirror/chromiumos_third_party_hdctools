@@ -167,28 +167,27 @@ class macro(hw_driver.HwDriver):
             return ""
         return f"{active_controller}."
 
-    def _resolve_control_name(self, control: str, control_prefix: str) -> str:
-        """Resolves an 'active.' sub-control using a cached controller prefix.
+    def _resolve_control_name(self, control: str, control_prefix: str) -> str | None:
+        """Resolves an 'active.' sub-control using a cached device prefix.
 
         Args:
-            control: Sub-control name from the macro definition.
+            control: Sub-control name starting with _ACTIVE_CONTROL_PREFIX.
             control_prefix: Cached device prefix from _query_control_prefix(),
                 either '<controller>.' or '' for the main device.
 
         Returns:
-            Concrete servod control name to query or set, or the original
+            Concrete servod control name confirmed to exist, or the original
             'active.*' name when control_prefix does not directly match a
-            registered prefix (for example a suffixed duplicate device prefix).
+            registered prefix (for example a suffixed duplicate device prefix),
+            or None if no matching control exists.
         """
-        if not control.startswith(_ACTIVE_CONTROL_PREFIX):
-            return control
         base_control = control[len(_ACTIVE_CONTROL_PREFIX) :]
         candidate_control = f"{control_prefix}{base_control}"
         if self._servod_has_control(candidate_control):
             return candidate_control
         if control_prefix and self._servod_has_control(control):
             return control
-        return candidate_control
+        return None
 
     def _set(self, new_state: object) -> None:
         """Transitions the macro to a new state.
@@ -215,15 +214,18 @@ class macro(hw_driver.HwDriver):
             control_prefix = self._query_control_prefix()
 
         for control, state in steps:
-            resolved_control = control
             if control.startswith(_ACTIVE_CONTROL_PREFIX):
                 if control_prefix is None:
                     control_prefix = self._query_control_prefix()
                 resolved_control = self._resolve_control_name(control, control_prefix)
-            if not self._servod_has_control(resolved_control):
+            elif self._servod_has_control(control):
+                resolved_control = control
+            else:
+                resolved_control = None
+            if resolved_control is None:
                 logging.info(
                     "Ignore setting non-exist control '%s' to '%s'.",
-                    resolved_control,
+                    control,
                     state,
                 )
                 continue
@@ -245,14 +247,6 @@ class macro(hw_driver.HwDriver):
 
         cached: dict[str, object] = {}
         control_prefix: str | None = None
-        for rules in self._states.values():
-            if any(
-                control.startswith(_ACTIVE_CONTROL_PREFIX)
-                and (self._get_controls is None or control in self._get_controls)
-                for control, _ in rules
-            ):
-                control_prefix = self._query_control_prefix()
-                break
 
         def get_value(ctrl):
             if ctrl in cached:
@@ -268,14 +262,18 @@ class macro(hw_driver.HwDriver):
             for control, state in rules:
                 if self._get_controls is not None and control not in self._get_controls:
                     continue
-                resolved_control = control
                 if control.startswith(_ACTIVE_CONTROL_PREFIX):
-                    assert control_prefix is not None
+                    if control_prefix is None:
+                        control_prefix = self._query_control_prefix()
                     resolved_control = self._resolve_control_name(
                         control, control_prefix
                     )
-                if not self._servod_has_control(resolved_control):
-                    continue
+                    if resolved_control is None:
+                        continue
+                else:
+                    if not self._servod_has_control(control):
+                        continue
+                    resolved_control = control
                 if get_value(resolved_control) == "not_applicable":
                     continue
                 if get_value(resolved_control) != state:
