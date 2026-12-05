@@ -116,8 +116,10 @@ class crosEcSoftrecPower(cros_ec_power.CrosECPower):
             self._usb3_pwr_restore()
 
     def _power_on_bytype(self, rec_mode, rec_type=_REC_TYPE_REC_ON):
+        ec_prefix = self._resolve_ec_prefix()
+        ctrl_prefix = f"{ec_prefix}." if ec_prefix else ""
         # ec_gpio is known to use the ec drv
-        self._driver_client.LimitEcDriverChannel(prefix=self._prefix)
+        self._driver_client.LimitEcDriverChannel(prefix=ec_prefix)
         try:
             if rec_mode == self.REC_ON or rec_mode == self.REC_ON_FORCE_MRC:
                 # Need to retrieve ec_feat before warm_reset to avoid doing that while
@@ -125,7 +127,7 @@ class crosEcSoftrecPower(cros_ec_power.CrosECPower):
                 ec_feat = None
                 for attempt in range(3):
                     try:
-                        ec_feat = int(self._servod_get("ec_feat"), 16)
+                        ec_feat = int(self._servod_get(f"{ctrl_prefix}ec_feat"), 16)
                         break
                     except Exception as e:
                         self._logger.warning(
@@ -152,8 +154,10 @@ class crosEcSoftrecPower(cros_ec_power.CrosECPower):
                         time.sleep(self._warm_reset_ec_jump_to_rw_delay)
                 ap_off_option = "ap-off-in-ro" if efs2 else "ap-off"
                 if self._pre_ec_reset_cmd:
-                    self._servod_set("ec_uart_regexp", "None")
-                    self._servod_set("ec_uart_cmd", self._pre_ec_reset_cmd)
+                    self._servod_set(f"{ctrl_prefix}ec_uart_regexp", "None")
+                    self._servod_set(
+                        f"{ctrl_prefix}ec_uart_cmd", self._pre_ec_reset_cmd
+                    )
                 try:
                     if self._wait_ext_is_fake:
                         raise Exception("wait-ext isn't supported")
@@ -161,7 +165,7 @@ class crosEcSoftrecPower(cros_ec_power.CrosECPower):
                     # our command.  Pexpect is minimally greedy so we won't be able to match
                     # the exact reset cause string.  But, this should be good enough.
                     self._driver_client.IssueCmdGetResult(
-                        prefix=self._prefix,
+                        prefix=ec_prefix,
                         cmds="reboot wait-ext %s" % ap_off_option,
                         regex_list=["Waiting"],
                         flush=True,
@@ -192,7 +196,7 @@ class crosEcSoftrecPower(cros_ec_power.CrosECPower):
                     # internally by the EC watchdog, and there is no external reset
                     # signal.
                     self._driver_client.IssueCmdGetResult(
-                        prefix=self._prefix,
+                        prefix=ec_prefix,
                         cmds="reboot %s" % ap_off_option,
                         regex_list=["Rebooting!"],
                         flush=False,
@@ -205,7 +209,7 @@ class crosEcSoftrecPower(cros_ec_power.CrosECPower):
                 # chan commands use EC RAM which is lost after a reboot.
                 # So after the reboot, we call this again to silence EC console spam.
                 # With the spam, certain output like "AP_FW 200" can be lost.
-                self._driver_client.LimitEcDriverChannel(prefix=self._prefix)
+                self._driver_client.LimitEcDriverChannel(prefix=ec_prefix)
 
                 if self._warm_reset_can_hold_ap:
                     # Release warm reset after a potential cold reset settles.
@@ -216,7 +220,7 @@ class crosEcSoftrecPower(cros_ec_power.CrosECPower):
                 # we're in non-recovery mode.
                 cmd = self._REC_TYPE_HOSTEVENT_CMD_DICT[self._REC_TYPE_REC_OFF_CLEARB]
                 self._driver_client.IssueCmdGetResult(
-                    prefix=self._prefix,
+                    prefix=ec_prefix,
                     cmds=cmd,
                     regex_list=["Events:"],
                     flush=True,
@@ -227,7 +231,7 @@ class crosEcSoftrecPower(cros_ec_power.CrosECPower):
             time.sleep(self._hostevent_delay)
             cmd = self._REC_TYPE_HOSTEVENT_CMD_DICT[rec_type]
             self._driver_client.IssueCmdGetResult(
-                prefix=self._prefix,
+                prefix=ec_prefix,
                 cmds=cmd,
                 regex_list=["Events:"],
                 flush=True,
@@ -251,7 +255,7 @@ class crosEcSoftrecPower(cros_ec_power.CrosECPower):
                 # than automatically swapping data roles here. This prevents unwanted
                 # side-effects during non-USB recovery flows (e.g. FAFT).
         finally:
-            self._driver_client.RestoreEcDriverChannel(prefix=self._prefix)
+            self._driver_client.RestoreEcDriverChannel(prefix=ec_prefix)
 
     def _power_on(self, rec_mode):
         if rec_mode == self.REC_ON:
@@ -268,12 +272,16 @@ class crosEcSoftrecPower(cros_ec_power.CrosECPower):
 
     def _reset_cycle(self):
         if self._pb_init_idle:
+            ec_prefix = self._resolve_ec_prefix()
+            ctrl_prefix = f"{ec_prefix}." if ec_prefix else ""
             try:
-                dut_was_off = self._servod_get("ec_system_powerstate") != "S0"
+                dut_was_off = (
+                    self._servod_get(f"{ctrl_prefix}ec_system_powerstate") != "S0"
+                )
             except Exception:
                 dut_was_off = True
             finally:
-                self._servod_set("ec_uart_regexp", "None")
+                self._servod_set(f"{ctrl_prefix}ec_uart_regexp", "None")
 
             if dut_was_off:
                 # Boot the AP so the EC will boot the AP again after it reboots.
