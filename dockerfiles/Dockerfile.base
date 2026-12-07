@@ -152,10 +152,6 @@ RUN git clone --depth 1 https://chromium.googlesource.com/chromiumos/platform/ec
     && cp -a /ec/util/openocd/* /out/usr/share/ec-devutils/ \
     && cp /ec/util/mchp/crisis_rcvry_util.py /out/util/mchp/
 
-WORKDIR /
-RUN tar cvf libs.tar /usr/lib/libfmap.so* \
-    /usr/lib/libftdi* /usr/include/libftdi* /usr/lib/pkgconfig/libftdi*.pc
-
 ######################################################################
 FROM hdctools-builder-base as pigweed-builder
 ARG PIGWEED_URL=https://chromium.googlesource.com/chromiumos/third_party/pigweed/pigweed
@@ -330,13 +326,22 @@ RUN python3 /tmp/servo_firmware_provision.py \
 
 
 ######################################################################
+FROM alpine/git as versions
+COPY --from=coreboot /version.txt /version-coreboot.txt
+COPY --from=ec-builder /version.txt /version-ec.txt
+COPY --from=libusb-builder /version.txt /version-libusb.txt
+COPY --from=pigweed-builder /version.txt /version-pigweed.txt
+RUN sort -u /version-*.txt > /versions.txt
+
+######################################################################
 FROM debian:trixie-slim as base
 
-COPY --from=clang-builder hdctools-docker-fake_9999-1_all.deb /
-
+COPY --from=clang-builder /hdctools-docker-fake_9999-1_all.deb /tmp/
 COPY dockerfiles/requirements_base.txt /tmp/requirements_base.txt
 
-RUN apt-get update \
+RUN printf 'path-exclude=/usr/share/doc/*\npath-exclude=/usr/share/man/*\npath-exclude=/usr/share/info/*\npath-exclude=/usr/share/locale/*\npath-include=/usr/share/locale/en*\n' \
+        > /etc/dpkg/dpkg.cfg.d/01_nodoc \
+    && apt-get update \
     && apt-get install -y --no-install-recommends \
     libcurl3t64-gnutls \
     libjcat1 \
@@ -354,111 +359,47 @@ RUN apt-get update \
     python3-packaging \
     python3-pexpect \
     python3-pip \
-    python3-mypy \
-    pylint \
-    python3-protobuf \
     python3-requests \
     python3-serial \
     python3-usb \
     usbutils \
-    python3-grpc-tools \
-    python3-grpcio \
-    wget \
-    && rm -rf /var/lib/apt/lists/* \
-    && pip3 install --require-hashes --ignore-installed -r /tmp/requirements_base.txt --break-system-packages \
+    && pip3 install --no-cache-dir --require-hashes --ignore-installed -r /tmp/requirements_base.txt --break-system-packages \
+    && apt-get purge --auto-remove -y python3-pip \
     && update-alternatives --set ip6tables /usr/sbin/ip6tables-nft \
-    && apt-get install -y /hdctools-docker-fake_9999-1_all.deb \
-    && rm -f /hdctools-docker-fake_9999-1_all.deb \
-    && apt-mark hold hdctools-docker-fake
+    && apt-get install -y /tmp/hdctools-docker-fake_9999-1_all.deb \
+    && apt-mark hold hdctools-docker-fake \
+    && rm -rf /tmp/hdctools-docker-fake_9999-1_all.deb \
+        /tmp/requirements_base.txt \
+        /var/lib/apt/lists/* \
+        /var/cache/apt/archives/*.deb \
+        /var/cache/debconf/* \
+        /usr/share/doc/* \
+        /usr/share/man/*
 
-# Install libusb.
-COPY --link --from=libusb-builder /usr/local/include/libusb-1.0/libusb.h /usr/local/include/libusb-1.0/
-COPY --link --from=libusb-builder /libusb/*.pc /usr/lib/pkgconfig/
-COPY --link --from=libusb-builder /usr/local/lib/libusb-1.0.so.?.?.? /usr/local/lib/
-COPY --from=libusb-builder /usr/local/lib/libusb-1.0.a /usr/local/lib
+# Install fwupd.
+COPY --link --from=fwupd-builder /fwupd_*.deb /tmp/
+RUN apt-get install -y /tmp/fwupd_*.deb \
+    && apt-mark hold fwupd \
+    && rm -f /tmp/fwupd_*.deb
 
-WORKDIR /wheels
-COPY --link --from=pigweed-builder /pigweed/dist/*.whl ./
-RUN pip3  install  *.whl --break-system-packages
-WORKDIR /
-RUN rm -rf wheels
-
-# Install servo firmware, hub firmware, EC monitors, and token DB.
+# Install runtime libraries, pigweed tokenizer, firmware, and tools.
+COPY --link --from=libusb-builder /out-runtime/ /
+COPY --link --from=pigweed-builder /out/ /
 COPY --link --from=firmware-installer /out/ /
-
 COPY --link --from=chromiumos_overlays \
     /chromiumos-overlay/dev-embedded/libftdi/files/confs/*.conf \
     /usr/share/libftdi/
-
-COPY --link --from=fwupd-builder /fwupd_*.deb .
-RUN apt install -y ./fwupd_*.deb && apt-mark hold fwupd
-RUN rm *.deb
-
-# Install ec tools
-COPY --link --from=ec-builder \
-    /ec/extra/usb_updater/usb_updater2 \
-    /ec/build/host/util/stm32mon \
-    /ec/build/host/util/uartupdatetool \
-    /ec/build/host/util/iteflash \
-    /ec/build/host/util/itecomdbgr \
-    /ec/build/host/util/rtkupdate \
-    /ec/util/flash_ec \
-    /ec/util/uart_stress_tester.py \
-    /usr/sbin/
-
-COPY --link --from=gcstool-builder \
-    /ec/extra/usb_updater/gsctool \
-    /usr/sbin/
-
-RUN chmod u+x /usr/sbin/* /usr/bin/*
-
-COPY --link --from=ec-builder libs.tar .
-RUN tar xvf libs.tar
-RUN rm libs.tar
-
-RUN mkdir -p /usr/share/ec-devutils
-
-COPY --link --from=ec-builder /ec/util/openocd/* /usr/share/ec-devutils/
-
-# Microchip EC flash support
-RUN mkdir -p /util/mchp
-COPY --link --from=ec-builder /ec/util/mchp/crisis_rcvry_util.py /util/mchp
-
-# Install flashrom
+COPY --link --from=ec-builder /out/ /
+COPY --link --from=gcstool-builder /ec/extra/usb_updater/gsctool /usr/sbin/
 COPY --link --from=flashrom-builder /usr/local/sbin/flashrom /usr/local/sbin/
-RUN chmod 755 /usr/local/sbin/flashrom
-
-#Install futility
 COPY --link --from=futility-builder /usr/bin/futility /usr/bin/
-RUN chmod 755 /usr/bin/futility
-COPY --from=futility-builder /usr/local/lib/*/libflashrom.so.1.0.0 /usr/lib
-RUN ln -s /usr/lib/libflashrom.so.1.0.0 /usr/lib/libflashrom.so.1 && \
-    ln -s /usr/lib/libflashrom.so.1.0.0 /usr/lib/libflashrom.so
-
-RUN ln -s /usr/bin/futility /usr/bin/dump_fmap; \
-    ln -s /usr/bin/futility /usr/bin/dump_kernel_config; \
-    ln -s /usr/bin/futility /usr/bin/gbb_utility; \
-    ln -s /usr/bin/futility /usr/bin/vbutil_kernel; \
-    ln -s /usr/bin/futility /usr/bin/vbutil_key; \
-    ln -s /usr/bin/futility /usr/bin/vbutil_keyblock
-
-# Install cbfstool for flashrom and ec.
-COPY --link --from=coreboot /coreboot/util/cbfstool/cbfstool /usr/local/bin/
-RUN chmod 755 /usr/local/bin/cbfstool
-COPY --link --from=coreboot /coreboot/util/ifdtool/ifdtool /usr/local/bin/
-RUN chmod 755 /usr/local/bin/ifdtool
-
-# Install shflags
-COPY --link --from=shflags-builder shflags/shflags /usr/share/misc/shflags
-
-
-COPY --link --from=chromiumos_overlays \
-    /chromiumos-overlay/dev-embedded/libftdi/files/confs/*.conf \
-    /usr/share/libftdi/
-
-COPY --link --from=ec-builder libs.tar .
-RUN tar xvf libs.tar
-RUN rm libs.tar
+COPY --link --from=futility-builder /usr/local/lib/*/libflashrom.so.1.0.0 /usr/lib/
+COPY --link --from=coreboot \
+    /coreboot/util/cbfstool/cbfstool \
+    /coreboot/util/ifdtool/ifdtool \
+    /usr/local/bin/
+COPY --link --from=shflags-builder /shflags/shflags /usr/share/misc/shflags
+COPY --link --from=versions /versions.txt /versions.txt
 
 ENV WARN_ONLY_ON_UNKNOWN_ENV="SERVO_FW_ALL_CHANNEL_OK"
 
@@ -468,29 +409,15 @@ COPY /dockerfiles/update_servo_firmware.py \
     /dockerfiles/stop_servod.sh /
 
 # Running sync in the container with no params will crash the host bare metal as all disks
-# are mounted, put a script in the place of sync that checks are lease one argument is passed
-# if no arguments are passed an error is thrown.
-RUN mv /bin/sync /usr/local/bin/real_sync
-COPY /dockerfiles/sync /bin
-RUN chmod 755 /bin/sync
+# are mounted; move real sync aside and install a wrapper that requires at least one arg.
+RUN ln -s /usr/lib/libflashrom.so.1.0.0 /usr/lib/libflashrom.so.1 \
+    && ln -s /usr/lib/libflashrom.so.1.0.0 /usr/lib/libflashrom.so \
+    && ln -s /usr/bin/futility /usr/bin/dump_fmap \
+    && ln -s /usr/bin/futility /usr/bin/dump_kernel_config \
+    && ln -s /usr/bin/futility /usr/bin/gbb_utility \
+    && ln -s /usr/bin/futility /usr/bin/vbutil_kernel \
+    && ln -s /usr/bin/futility /usr/bin/vbutil_key \
+    && ln -s /usr/bin/futility /usr/bin/vbutil_keyblock \
+    && mv /bin/sync /usr/local/bin/real_sync
 
-# Try to remove as much as possible to make the container smaller
-RUN apt-get remove --purge -y \
-    wget \
-    && apt-get autoclean \
-    && rm -rf /var/lib/apt/lists/* \
-    && rm -rf /var/cache/debconf \
-    && rm -rf /usr/share/doc \
-    && rm -rf /usr/share/zoneinfo/
-
-RUN rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/locale/*
-RUN find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name "en" -exec rm -rf {} +
-
-# Copy versions files
-COPY --link --from=coreboot /version.txt /version-coreboot.txt
-COPY --link --from=ec-builder /version.txt /version-ec.txt
-COPY --link --from=flashrom-builder /version.txt /version-flashrom.txt
-COPY --link --from=futility-builder /version.txt /version-futility.txt
-COPY --link --from=libusb-builder /version.txt /version-libusb.txt
-COPY --link --from=pigweed-builder /version.txt /version-pigweed.txt
-RUN bash -c "cat /version-*.txt | sort | uniq > /versions.txt && rm /version-*.txt"
+COPY /dockerfiles/sync /bin/sync
