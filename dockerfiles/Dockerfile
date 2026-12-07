@@ -16,75 +16,43 @@ COPY / hdctools/
 #RUN git clone https://chromium.googlesource.com/chromiumos/third_party/hdctools
 
 WORKDIR /hdctools
-RUN echo 'HOSTOS_CWARN=' >> 'defs/c-Linux.mk'
-RUN HDCTOOLS_DIR=/hdctools make -j$(nproc)
-RUN make install
-
-WORKDIR /hdctools/servo
-RUN python3 setup.py bdist_wheel
-
-#####################################################################
-FROM hdctools-builder as hdctools-servo-updater-builder
-WORKDIR /hdctools/servo_updater
-RUN python3 setup.py bdist_wheel
-
-#####################################################################
-FROM hdctools-builder as hdctools-usbkm232-builder
-WORKDIR /hdctools/usbkm232
-RUN python3 setup.py bdist_wheel
+RUN echo 'HOSTOS_CWARN=' >> 'defs/c-Linux.mk' \
+    && HDCTOOLS_DIR=/hdctools make -j"$(nproc)" \
+    && make install \
+    && mkdir -p /out/usr/lib /wheels \
+    && cp -a /usr/lib/libftdii2c*.so /usr/lib/libftdiuart*.so \
+        /usr/lib/libftdigpio*.so /out/usr/lib/ \
+    && for pkg in servo servo_updater usbkm232 measurement_tools ec3po; do \
+        (cd "/hdctools/${pkg}" && python3 setup.py bdist_wheel -d /wheels) \
+            || exit 1; \
+    done \
+    && pip3 install --no-cache-dir --no-deps --root=/out \
+        --break-system-packages /wheels/*.whl \
+    && rm -rf /wheels
 
 #####################################################################
-FROM hdctools-builder as hdctools-measurement-tools-builder
-WORKDIR /hdctools/measurement_tools
-RUN python3 setup.py bdist_wheel
-
-#####################################################################
-FROM hdctools-builder as hdctools-ec3po-builder
-WORKDIR /hdctools/ec3po
-RUN python3 setup.py bdist_wheel
-
-
-#####################################################################
-FROM python:3.13-slim-trixie as image-downloader-builder
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends git \
-    && pip3 install setuptools wheel --break-system-packages \
-    && rm -rf /var/lib/apt/lists/*
+FROM ${BUILDER_BASE_IMG} as image-downloader-builder
 WORKDIR /
-RUN git clone https://chromium.googlesource.com/chromiumos/platform/labstation
-WORKDIR /labstation/image_downloader
-RUN python3 setup.py bdist_wheel
+RUN git clone --depth 1 --filter=blob:none --sparse \
+    https://chromium.googlesource.com/chromiumos/platform/labstation \
+    && cd /labstation \
+    && git sparse-checkout set image_downloader \
+    && cd /labstation/image_downloader \
+    && python3 setup.py bdist_wheel \
+    && pip3 install --no-cache-dir --no-deps --root=/out \
+        --break-system-packages dist/*.whl
 
 ######################################################################
 FROM ${BASE_IMG}
 RUN apt-get update \
     && apt-mark hold fwupd hdctools-docker-fake \
     && apt-get -y dist-upgrade \
-    && apt-get install -y --no-install-recommends sudo \
+    && apt-get remove --purge -y python3-pip python3-mypy pylint \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --link --from=hdctools-builder /out/ /
+COPY --link --from=image-downloader-builder /out/ /
 
-WORKDIR /hdctools/chromeos/
-WORKDIR /wheels
-COPY --link --from=hdctools-builder /usr/lib/libftdii2c*.so /usr/lib/
-COPY --link --from=hdctools-builder /usr/lib/libftdiuart*.so /usr/lib/
-COPY --link --from=hdctools-builder /usr/lib/libftdigpio*.so /usr/lib/
-COPY --link --from=hdctools-builder /hdctools/servo/dist/* ./
-COPY --link --from=hdctools-servo-updater-builder /hdctools/servo_updater/dist/* ./
-COPY --link --from=hdctools-measurement-tools-builder /hdctools/measurement_tools/dist/* ./
-COPY --link --from=hdctools-ec3po-builder /hdctools/ec3po/dist/* ./
-COPY --link --from=hdctools-usbkm232-builder /hdctools/usbkm232/dist/* ./
-COPY --link --from=image-downloader-builder /labstation/image_downloader/dist/* ./
-RUN pip3  install  *.whl --break-system-packages
-WORKDIR /
-RUN rm -rf wheels
 # ensure that /usr/local/lib is properly known and set up, especially libusb
-RUN ldconfig
-
-RUN ln -s /usr/local/share/servo_updater/* /usr/share/servo_updater/
-
-RUN apt-get remove --purge -y \
-    python3-pip \
-    python3-mypy \
-    pylint \
-    && apt-get autoclean
+RUN ldconfig \
+    && ln -s /usr/local/share/servo_updater/* /usr/share/servo_updater/
