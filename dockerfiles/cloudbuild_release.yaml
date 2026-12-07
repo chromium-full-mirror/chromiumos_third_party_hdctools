@@ -10,6 +10,8 @@ steps:
   - --destination=us-docker.pkg.dev/$PROJECT_ID/servod/servod:$_BRANCH_NAME-$_SPIN_NUMBER
   - --cache=false
   - --reproducible=true
+  - --build-arg=BUILDER_BASE_IMG=us-docker.pkg.dev/$PROJECT_ID/servod-private/servod-builder-base:latest
+  - --build-arg=BASE_IMG=us-docker.pkg.dev/$PROJECT_ID/servod-private/servod-base:latest
   - -f=/workspace/dockerfiles/Dockerfile
 
 options:
