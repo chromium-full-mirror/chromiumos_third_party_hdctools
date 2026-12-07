@@ -5,29 +5,32 @@
 
 ######################################################################
 FROM alpine/git as chromiumos_overlays
-WORKDIR /
-RUN git clone --filter=blob:none --no-checkout --depth 1 --sparse https://chromium.googlesource.com/chromiumos/overlays/chromiumos-overlay
-WORKDIR /chromiumos-overlay
-RUN git sparse-checkout init --cone
-RUN git sparse-checkout add dev-embedded/libftdi/files/ dev-embedded/libftdi/files/confs/
-RUN git checkout
+RUN git clone --filter=blob:none --no-checkout --depth 1 --sparse \
+    https://chromium.googlesource.com/chromiumos/overlays/chromiumos-overlay \
+    /chromiumos-overlay \
+    && cd /chromiumos-overlay \
+    && git sparse-checkout init --cone \
+    && git sparse-checkout add dev-embedded/libftdi/files/confs/ \
+    && git checkout \
+    && rm -rf .git
 
 ######################################################################
 FROM alpine/git as shflags-builder
-
-WORKDIR /
-RUN git clone https://github.com/kward/shflags.git
-WORKDIR /shflags
-RUN git checkout "$(git tag -l | egrep '^v[0-9]+\.[0-9]+.[0-9]+$' | sort -V | tail -1)"
+RUN git clone https://github.com/kward/shflags.git /shflags \
+    && cd /shflags \
+    && git checkout "$(git tag -l | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)" \
+    && rm -rf .git
 
 #####################################################################
 
 FROM debian:trixie as clang-builder
 
 RUN apt-get update \
-    && apt-get install -y \
+    && apt-get install -y --no-install-recommends \
     autoconf \
+    automake \
     build-essential \
+    ca-certificates \
     equivs \
     clang \
     curl \
@@ -38,151 +41,63 @@ RUN apt-get update \
     python3 \
     python3-setuptools \
     python3-wheel \
-    python3-grpc-tools \
-    python3-grpcio \
     uuid-dev \
-    wget
-RUN update-alternatives --auto c++
-RUN update-alternatives --auto cc
+    wget \
+    && rm -rf /var/lib/apt/lists/* \
+    && update-alternatives --auto c++ \
+    && update-alternatives --auto cc
 
-ENV CC=clang
-ENV CXX=clang++
 # Required to make the platform/ec makefile not think we are building
 # from portage.
-ENV BUILDCC_PREFIX=
+ENV CC=clang \
+    CXX=clang++ \
+    BUILDCC_PREFIX=
 
 # Override the libraries we build ourselves, and do it early: no need to mess
 # up the library builds by building against distro packages that we don't
 # intend to use.
 COPY dockerfiles/equivs-control .
-RUN equivs-build equivs-control
-RUN apt-get install -y ./hdctools-docker-fake_9999-1_all.deb
+RUN equivs-build equivs-control \
+    && apt-get install -y ./hdctools-docker-fake_9999-1_all.deb
 
 ######################################################################
 FROM clang-builder as libusb-builder
 
-RUN git clone https://github.com/libusb/libusb
-WORKDIR /libusb
-RUN git checkout "$(git tag -l | egrep '^v[0-9]+\.[0-9]+.[0-9]+$' | sort -V | tail -1)"
-
-# Disable udev to avoid issues of libusb thinking the device is still attached
-# after a software reboot.
-RUN ./bootstrap.sh && ./configure --with-pic --disable-udev && make -j$(nproc) && make install
-
-# Change the package config to have pthread for linking.
-RUN sed -i 's/Libs: -L\${libdir} -lusb-1.0/Libs: -L\${libdir} -lusb-1.0 -lpthread /g' /libusb/libusb-1.0.pc
-
-RUN echo "libusb $(git rev-parse HEAD)" >> /version.txt
+RUN git clone https://github.com/libusb/libusb /libusb \
+    && cd /libusb \
+    && git checkout "$(git tag -l | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)" \
+    && ./bootstrap.sh \
+    && ./configure --with-pic --disable-udev \
+    && make -j"$(nproc)" \
+    && make install \
+    && sed -i 's/Libs: -L\${libdir} -lusb-1.0/Libs: -L\${libdir} -lusb-1.0 -lpthread /g' /libusb/libusb-1.0.pc \
+    && echo "libusb $(git rev-parse HEAD)" >> /version.txt \
+    && mkdir -p /out-dev/usr/local/include/libusb-1.0 /out-dev/usr/local/lib /out-dev/usr/lib/pkgconfig /out-runtime/usr/local/lib \
+    && cp -a /usr/local/include/libusb-1.0/libusb.h /out-dev/usr/local/include/libusb-1.0/ \
+    && cp -a /usr/local/lib/libusb-1.0.a /usr/local/lib/libusb-1.0.so.?.?.? /out-dev/usr/local/lib/ \
+    && cp -a /libusb/*.pc /out-dev/usr/lib/pkgconfig/ \
+    && cp -a /usr/local/lib/libusb-1.0.so.?.?.? /out-runtime/usr/local/lib/
 
 #####################################################################
 FROM clang-builder as libftdi
 
-RUN wget https://www.intra2net.com/en/developer/libftdi/download/libftdi1-1.5.tar.bz2 \
-    && tar xf libftdi1-1.5.tar.bz2 \
-    && rm libftdi1-1.5.tar.bz2
-
-
-COPY --from=chromiumos_overlays \
-    /chromiumos-overlay/dev-embedded/libftdi/files/confs/*.conf \
-    /usr/share/libftdi/
+COPY --from=libusb-builder /out-dev/ /
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
+    bzip2 \
     cmake \
     libconfuse-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-
-COPY --from=libusb-builder /usr/local/include/libusb-1.0/libusb.h /usr/local/include/libusb-1.0/
-COPY --from=libusb-builder /usr/local/lib/libusb-1.0.a /usr/local/lib
-COPY --from=libusb-builder /usr/local/lib/libusb-1.0.so.?.?.? /usr/local/lib/
-COPY --from=libusb-builder /libusb/*.pc /usr/lib/pkgconfig/
-
-WORKDIR /libftdi1-1.5
-
-RUN mkdir build \
-    && cd build \
+    && rm -rf /var/lib/apt/lists/* \
+    && wget -q https://www.intra2net.com/en/developer/libftdi/download/libftdi1-1.5.tar.bz2 \
+    && tar xf libftdi1-1.5.tar.bz2 \
+    && mkdir /libftdi1-1.5/build \
+    && cd /libftdi1-1.5/build \
     && cmake -DCMAKE_INSTALL_PREFIX="/usr" ../ \
-    && make -j$(nproc) \
-    && make install
-
-WORKDIR /
-
-######################################################################
-FROM libftdi as ec-builder
-
-RUN git clone https://chromium.googlesource.com/chromiumos/platform/ec
-
-WORKDIR /
-
-RUN git clone https://chromium.googlesource.com/chromiumos/third_party/flashmap
-
-WORKDIR /flashmap
-RUN make && make install
-RUN echo "flashmap $(git rev-parse HEAD)" >> /version.txt
-
-# Install libusb.
-COPY --from=libusb-builder /usr/local/include/libusb-1.0/libusb.h /usr/local/include/libusb-1.0/
-COPY --from=libusb-builder /usr/local/lib/libusb-1.0.a /usr/local/lib
-COPY --from=libusb-builder /usr/local/lib/libusb-1.0.so.?.?.? /usr/local/lib/
-COPY --from=libusb-builder /libusb/libusb-1.0.pc /usr/local/pkg/
-ENV PKG_CONFIG_PATH=${PKG_CONFIG_PATH}:/usr/local/pkg/
-
-WORKDIR /ec
-#RUN find . -type f -name "Makefile*" -exec sed -i 's#-Werror # #'  {} \;
-RUN make build/host/util/iteflash BOARD=host && \
-    make build/host/util/itecomdbgr BOARD=host && \
-    make build/host/util/uartupdatetool BOARD=host&& \
-    make build/host/util/stm32mon BOARD=host && \
-    make build/host/util/rtkupdate BOARD=host && \
-    make -C extra/usb_updater usb_updater2
-
-COPY servo/dockerfiles/setup_ec.py .
-RUN PACKAGE="powerlog" python3 setup_ec.py bdist_wheel
-RUN PACKAGE="console" python3 setup_ec.py bdist_wheel
-RUN PACKAGE="unpack_ftb" python3 setup_ec.py bdist_wheel
-
-RUN strip /ec/extra/usb_updater/usb_updater2 \
-    /ec/build/host/util/stm32mon \
-    /ec/build/host/util/uartupdatetool \
-    /ec/build/host/util/iteflash \
-    /ec/build/host/util/itecomdbgr \
-    /ec/build/host/util/rtkupdate
-
-RUN strip --strip-unneeded /usr/lib/libfmap.so* /usr/lib/libftdi*
-RUN echo "ec $(git rev-parse HEAD)" >> /version.txt
-
-WORKDIR /
-RUN tar cvf libs.tar /usr/lib/libfmap.so* \
-    /usr/lib/libftdi* /usr/include/libftdi* /usr/lib/pkgconfig/libftdi*.pc
-
-######################################################################
-FROM libftdi as pigweed-builder
-ARG PIGWEED_URL=https://chromium.googlesource.com/chromiumos/third_party/pigweed/pigweed
-ARG PIGWEED_BRANCH=main
-
-RUN git clone ${PIGWEED_URL}
-
-WORKDIR /pigweed
-RUN git fetch ${PIGWEED_URL} ${PIGWEED_BRANCH}
-RUN git checkout ${PIGWEED_BRANCH}
-COPY dockerfiles/setup_pigweed.py .
-RUN python3 setup_pigweed.py bdist_wheel
-
-RUN echo "pigweed $(git rev-parse HEAD)" >> /version.txt
-
-######################################################################
-FROM libftdi as gcstool-builder
-
-RUN git clone --depth 1 https://chromium.googlesource.com/chromiumos/platform/ec
-
-WORKDIR /ec
-
-RUN git fetch origin gsc_utils --depth 1 && git checkout FETCH_HEAD
-RUN find . -type f -name "Makefile*" -exec sed -i 's#-Werror # #'  {} \;
-RUN make -j$(nproc) -C extra/usb_updater gsctool
-
-RUN strip  /ec/extra/usb_updater/gsctool
+    && make -j"$(nproc)" \
+    && make install \
+    && cd / \
+    && rm -rf /libftdi1-1.5 /libftdi1-1.5.tar.bz2
 
 ######################################################################
 FROM libftdi as hdctools-builder-base
@@ -194,77 +109,168 @@ RUN apt-get update \
     python3-pip \
     python3-packaging \
     && rm -rf /var/lib/apt/lists/* \
-    && pip3 install --require-hashes --ignore-installed -r /tmp/requirements_base.txt --break-system-packages
+    && pip3 install --no-cache-dir --require-hashes --ignore-installed -r /tmp/requirements_base.txt --break-system-packages \
+    && rm -f /tmp/requirements_base.txt
+
+######################################################################
+FROM libftdi as ec-builder
+
+RUN git clone --depth 1 https://chromium.googlesource.com/chromiumos/third_party/flashmap /flashmap \
+    && cd /flashmap \
+    && make -j"$(nproc)" \
+    && make install \
+    && echo "flashmap $(git rev-parse HEAD)" >> /version.txt
+
+RUN git clone --depth 1 https://chromium.googlesource.com/chromiumos/platform/ec /ec \
+    && cd /ec \
+    && make -j"$(nproc)" build/host/util/iteflash BOARD=host \
+    && make -j"$(nproc)" build/host/util/itecomdbgr BOARD=host \
+    && make -j"$(nproc)" build/host/util/uartupdatetool BOARD=host \
+    && make -j"$(nproc)" build/host/util/stm32mon BOARD=host \
+    && make -j"$(nproc)" build/host/util/rtkupdate BOARD=host \
+    && make -j"$(nproc)" -C extra/usb_updater usb_updater2 \
+    && strip /ec/extra/usb_updater/usb_updater2 \
+        /ec/build/host/util/stm32mon \
+        /ec/build/host/util/uartupdatetool \
+        /ec/build/host/util/iteflash \
+        /ec/build/host/util/itecomdbgr \
+        /ec/build/host/util/rtkupdate \
+    && strip --strip-unneeded /usr/lib/libfmap.so* /usr/lib/libftdi*.so* \
+    && echo "ec $(git rev-parse HEAD)" >> /version.txt \
+    && mkdir -p /out/usr/sbin /out/usr/lib /out/usr/share/ec-devutils /out/util/mchp \
+    && cp /ec/extra/usb_updater/usb_updater2 \
+        /ec/build/host/util/stm32mon \
+        /ec/build/host/util/uartupdatetool \
+        /ec/build/host/util/iteflash \
+        /ec/build/host/util/itecomdbgr \
+        /ec/build/host/util/rtkupdate \
+        /ec/util/flash_ec \
+        /ec/util/uart_stress_tester.py \
+        /out/usr/sbin/ \
+    && chmod 755 /out/usr/sbin/* \
+    && cp -a /usr/lib/libfmap.so* /usr/lib/libftdi*.so* /out/usr/lib/ \
+    && cp -a /ec/util/openocd/* /out/usr/share/ec-devutils/ \
+    && cp /ec/util/mchp/crisis_rcvry_util.py /out/util/mchp/
+
+WORKDIR /
+RUN tar cvf libs.tar /usr/lib/libfmap.so* \
+    /usr/lib/libftdi* /usr/include/libftdi* /usr/lib/pkgconfig/libftdi*.pc
+
+######################################################################
+FROM hdctools-builder-base as pigweed-builder
+ARG PIGWEED_URL=https://chromium.googlesource.com/chromiumos/third_party/pigweed/pigweed
+ARG PIGWEED_BRANCH=main
+
+WORKDIR /pigweed
+RUN git init \
+    && git remote add origin "${PIGWEED_URL}" \
+    && git sparse-checkout init --cone \
+    && git sparse-checkout set pw_tokenizer/py \
+    && git fetch --depth 1 --filter=blob:none origin "${PIGWEED_BRANCH}" \
+    && git checkout FETCH_HEAD
+
+COPY dockerfiles/setup_pigweed.py .
+RUN python3 setup_pigweed.py bdist_wheel \
+    && pip3 install --no-cache-dir --no-deps --root=/out --break-system-packages dist/*.whl \
+    && echo "pigweed $(git rev-parse HEAD)" >> /version.txt
+
+######################################################################
+FROM libftdi as gcstool-builder
+
+RUN git clone --depth 1 --branch gsc_utils https://chromium.googlesource.com/chromiumos/platform/ec /ec \
+    && cd /ec \
+    && find . -type f -name "Makefile*" -exec sed -i 's#-Werror # #' {} \; \
+    && make -j"$(nproc)" -C extra/usb_updater gsctool \
+    && strip /ec/extra/usb_updater/gsctool \
+    && chmod 755 /ec/extra/usb_updater/gsctool
 
 ######################################################################
 FROM libftdi as flashrom-builder
 
-WORKDIR /
-
 RUN apt-get update \
-    && apt-get install -y \
+    && apt-get install -y --no-install-recommends \
     meson \
     ninja-build \
-    cmake \
     libcmocka-dev \
-    libpci-dev
-
-RUN git clone https://chromium.googlesource.com/chromiumos/third_party/flashrom
-
-WORKDIR /flashrom
-RUN meson builddir && cd builddir && meson install
-RUN strip /usr/local/sbin/flashrom
-RUN echo "flashrom $(git rev-parse HEAD)" >> /version.txt
+    libpci-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && git clone --depth 1 https://chromium.googlesource.com/chromiumos/third_party/flashrom /flashrom \
+    && cd /flashrom \
+    && meson setup builddir \
+    && meson install -C builddir \
+    && strip /usr/local/sbin/flashrom \
+    && strip --strip-unneeded /usr/local/lib/*/libflashrom.so.1.0.0 \
+    && chmod 755 /usr/local/sbin/flashrom \
+    && echo "flashrom $(git rev-parse HEAD)" >> /version.txt
 
 ######################################################################
 FROM flashrom-builder as futility-builder
 
 RUN apt-get update \
-    && apt-get install -y \
-    libnss3-dev libzip-dev
-
-# Install vboot.
-WORKDIR /
-RUN git clone https://chromium.googlesource.com/chromiumos/platform/vboot_reference
-WORKDIR /vboot_reference
-RUN sed -i 's/%" PRIi64 "/%ld/g' futility/cmd_gbb_utility.c
-RUN sed -i 's/-Werror//g' Makefile
-RUN make && make install
-
-RUN strip /usr/bin/futility
-RUN echo "futility $(git rev-parse HEAD)" >> /version.txt
+    && apt-get install -y --no-install-recommends \
+    libnss3-dev \
+    libzip-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && git clone --depth 1 https://chromium.googlesource.com/chromiumos/platform/vboot_reference /vboot_reference \
+    && cd /vboot_reference \
+    && sed -i 's/%" PRIi64 "/%ld/g' futility/cmd_gbb_utility.c \
+    && sed -i 's/-Werror//g' Makefile \
+    && make -j"$(nproc)" \
+    && make install \
+    && strip /usr/bin/futility \
+    && chmod 755 /usr/bin/futility \
+    && echo "futility $(git rev-parse HEAD)" >> /version.txt
 
 ######################################################################
 FROM futility-builder as coreboot
 
-WORKDIR /
-RUN git clone --depth 1 https://chromium.googlesource.com/chromiumos/third_party/coreboot
-RUN cd /coreboot/util/cbfstool && make VBOOT_SOURCE=/vboot_reference
-RUN strip /coreboot/util/cbfstool/cbfstool
-RUN cd /coreboot/util/ifdtool && make
-RUN strip /coreboot/util/ifdtool/ifdtool
-
-WORKDIR /coreboot
-RUN echo "coreboot $(git rev-parse HEAD)" >> /version.txt
+RUN git clone --depth 1 https://chromium.googlesource.com/chromiumos/third_party/coreboot /coreboot \
+    && make -j"$(nproc)" -C /coreboot/util/cbfstool VBOOT_SOURCE=/vboot_reference \
+    && strip /coreboot/util/cbfstool/cbfstool \
+    && chmod 755 /coreboot/util/cbfstool/cbfstool \
+    && make -j"$(nproc)" -C /coreboot/util/ifdtool \
+    && strip /coreboot/util/ifdtool/ifdtool \
+    && chmod 755 /coreboot/util/ifdtool/ifdtool \
+    && cd /coreboot \
+    && echo "coreboot $(git rev-parse HEAD)" >> /version.txt
 
 ######################################################################
 FROM libftdi as fwupd-builder
 
-RUN apt update
-RUN apt install -y xz-utils wget build-essential dh-make devscripts meson ninja-build libglib2.0-dev libxmlb-dev libjcat-dev libzstd-dev libcurl4-gnutls-dev libarchive-dev libsqlite3-dev libgpgme-dev libgudev-1.0-dev usbutils python3-jinja2
-RUN wget https://github.com/fwupd/fwupd/releases/download/2.0.19/fwupd-2.0.19.tar.xz
-RUN tar xvf fwupd-2.0.19.tar.xz
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+    xz-utils \
+    dh-make \
+    devscripts \
+    fakeroot \
+    meson \
+    ninja-build \
+    libglib2.0-dev \
+    libxmlb-dev \
+    libjcat-dev \
+    libzstd-dev \
+    libcurl4-gnutls-dev \
+    libarchive-dev \
+    libsqlite3-dev \
+    libgpgme-dev \
+    libgudev-1.0-dev \
+    usbutils \
+    python3-jinja2 \
+    && rm -rf /var/lib/apt/lists/* \
+    && wget -q https://github.com/fwupd/fwupd/releases/download/2.0.19/fwupd-2.0.19.tar.xz \
+    && tar xf fwupd-2.0.19.tar.xz
 
-WORKDIR fwupd-2.0.19
+WORKDIR /fwupd-2.0.19
 
-RUN python3 ./contrib/ci/fwupd_setup_helpers.py install-dependencies -y --os debian -y
-ENV DEBEMAIL="your-email@example.com"
-ENV DEBFULLNAME="Your Name"
-ENV DEB_BUILD_OPTIONS=nostrip=no
+ENV DEBEMAIL="your-email@example.com" \
+    DEBFULLNAME="Your Name" \
+    DEB_BUILD_OPTIONS=nostrip=no
 
-RUN dh_make -s -n -f "../fwupd-2.0.19.tar.xz" -y
-
-RUN printf "\n\noverride_dh_auto_configure:\n\tdh_auto_configure -- \
+RUN apt-get update \
+    && python3 ./contrib/ci/fwupd_setup_helpers.py install-dependencies -y --os debian \
+    && rm -rf /var/lib/apt/lists/* \
+    && dh_make -s -n -f "../fwupd-2.0.19.tar.xz" -y \
+    && printf "\n\noverride_dh_auto_configure:\n\tdh_auto_configure -- \
     -Dauto_features=enabled \
     -Dbluez=disabled \
     -Dcbor=disabled \
@@ -282,7 +288,6 @@ RUN printf "\n\noverride_dh_auto_configure:\n\tdh_auto_configure -- \
     -Dtests=false \
     -Dumockdev_tests=disabled \
     -Dvalgrind=disabled \
-    -Dvalgrind=disabled \
     -Dbash_completion=false \
     -Dblkid=disabled \
     -Dbuild=standalone \
@@ -295,11 +300,9 @@ RUN printf "\n\noverride_dh_auto_configure:\n\tdh_auto_configure -- \
     -Dqubes=false \
     -Dreadline=disabled \
     -Dplugin_uefi_capsule_splash=false \
-    -Dvendor_ids_dir=/usr/share/misc" >> debian/rules
-
-RUN printf "\noverride_dh_shlibdeps:\n\t-dh_shlibdeps --dpkg-shlibdeps-params=--ignore-missing-info\n" >> debian/rules
-
-RUN debuild -b -j$(nproc) -us -uc
+    -Dvendor_ids_dir=/usr/share/misc" >> debian/rules \
+    && printf "\noverride_dh_shlibdeps:\n\t-dh_shlibdeps --dpkg-shlibdeps-params=--ignore-missing-info\n" >> debian/rules \
+    && debuild -b -j"$(nproc)" -us -uc
 ######################################################################
 FROM debian:trixie-slim as firmware-installer
 
