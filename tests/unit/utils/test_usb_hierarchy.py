@@ -245,6 +245,75 @@ class TestUsbHierarchy(unittest.TestCase):
         dev_path = Hierarchy.get_usb_device_sysfs_path(vid=vid, pid=pid, serial=sid)
         assert dev_path is None
 
+    def test_get_all_usb_device_sysfs_paths_skips_missing_vid_pid(self):
+        expected_path = add_fake_usb_entry(
+            usb_devices_dir=self._usb_dir,
+            hub_port_path=self._hub_port_path,
+            busnum=self._busnum,
+            devnum=self._devnum,
+            serial=self._serial,
+            vid=self._vid,
+            pid=self._pid,
+        )
+        # Device with busnum/devnum only (e.g. unplugged before VID/PID read).
+        add_fake_usb_entry(
+            usb_devices_dir=self._usb_dir,
+            hub_port_path=self._hub_port_path + ".9",
+            busnum=self._busnum,
+            devnum=self._devnum + 1,
+        )
+        paths = Hierarchy.get_all_usb_device_sysfs_paths([(self._vid, self._pid)])
+        self.assertEqual(paths, [expected_path])
+
+    def test_get_usb_device_sysfs_path_skips_missing_vid_pid(self):
+        expected_path = add_fake_usb_entry(
+            usb_devices_dir=self._usb_dir,
+            hub_port_path=self._hub_port_path,
+            busnum=self._busnum,
+            devnum=self._devnum,
+            serial=self._serial,
+            vid=self._vid,
+            pid=self._pid,
+        )
+        add_fake_usb_entry(
+            usb_devices_dir=self._usb_dir,
+            hub_port_path=self._hub_port_path + ".9",
+            busnum=self._busnum,
+            devnum=self._devnum + 1,
+        )
+        dev_path = Hierarchy.get_usb_device_sysfs_path(
+            vid=self._vid, pid=self._pid, serial=self._serial
+        )
+        self.assertEqual(dev_path, expected_path)
+
+    def test_read_from_sysfs_wraps_os_error(self):
+        dev_dir = add_fake_usb_entry(
+            usb_devices_dir=self._usb_dir,
+            hub_port_path=self._hub_port_path,
+            busnum=self._busnum,
+            devnum=self._devnum,
+        )
+        # Create a directory where the serial file is expected to trigger OSError.
+        os.mkdir(os.path.join(dev_dir, Hierarchy.SERIAL_FILE))
+        with self.assertRaisesRegex(
+            HierarchyError, "Requested sysfs attribute .* cannot be read:"
+        ):
+            Hierarchy.serial_from_sysfs(dev_dir)
+
+    def test_read_from_sysfs_wraps_unicode_decode_error(self):
+        dev_dir = add_fake_usb_entry(
+            usb_devices_dir=self._usb_dir,
+            hub_port_path=self._hub_port_path,
+            busnum=self._busnum,
+            devnum=self._devnum,
+        )
+        with open(os.path.join(dev_dir, Hierarchy.SERIAL_FILE), "wb") as devf:
+            devf.write(b"\xff\xfe")
+        with self.assertRaisesRegex(
+            HierarchyError, "Requested sysfs attribute .* cannot be read:"
+        ):
+            Hierarchy.serial_from_sysfs(dev_dir)
+
     def test_get_usb_device_sysfs_path_multiple_vid_pid_serial_fails(self):
         """Verify that more than one vid:pid serial pair throws an error."""
         add_fake_usb_entry(

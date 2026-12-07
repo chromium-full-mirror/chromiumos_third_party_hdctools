@@ -9,6 +9,7 @@ import logging
 
 from servo.common import servo_dev_templates
 from servo.utils.usb_hierarchy import Hierarchy as UsbHierarchy
+from servo.utils.usb_hierarchy import HierarchyError
 
 
 # Priorities of different kinds of servo devices.
@@ -256,9 +257,18 @@ class ServoDeviceHierarchy:
         # Filter the dev paths by servo id defaults (vid/pid pairs)
         ids = servo_dev_templates.SERVO_ID_DEFAULTS
         for dev_path in UsbHierarchy.get_all_usb_device_sysfs_paths(ids):
-            dev_vid = UsbHierarchy.vendor_id_from_sysfs(dev_path)
-            dev_pid = UsbHierarchy.product_id_from_sysfs(dev_path)
-            dev_serial = UsbHierarchy.serial_from_sysfs(dev_path)
+            try:
+                dev_vid = UsbHierarchy.vendor_id_from_sysfs(dev_path)
+                dev_pid = UsbHierarchy.product_id_from_sysfs(dev_path)
+                dev_serial = UsbHierarchy.serial_from_sysfs(dev_path)
+            except HierarchyError as err:
+                self._logger.warning(
+                    "Skipping USB device at %s because sysfs attributes could "
+                    "not be read: %s",
+                    dev_path,
+                    err,
+                )
+                continue
             entry = ServoDeviceEntry(
                 vid=dev_vid, pid=dev_pid, serial=dev_serial, dev_path=dev_path
             )

@@ -815,6 +815,28 @@ class TestServoDeviceHierarchy(unittest.TestCase):
         with self.assertRaisesRegex(ServoDeviceHierarchyError, "is not a cluster root"):
             hierarchy.assign_cluster_root(ccd_1, v4_non_root)
 
+    def test_init_skips_device_missing_serial_sysfs(self):
+        add_fake_usb_entry(
+            usb_devices_dir=self._fake_sysfs_usb_path, **self._root_servo_dev_attrs
+        )
+        # Add an unrelated servo device without a 'serial' sysfs file, simulating
+        # a device disappearing or partially enumerating on a shared labstation.
+        missing_serial_attrs = dict(self._solo_dev_attrs)
+        missing_serial_attrs["serial"] = None
+        add_fake_usb_entry(
+            usb_devices_dir=self._fake_sysfs_usb_path, **missing_serial_attrs
+        )
+        with self.assertLogs("ServoDeviceHierarchy", level="WARNING") as logs:
+            hierarchy = ServoDeviceHierarchy()
+        entry = hierarchy.get_entry(*self.get_attrs_id(self._root_servo_dev_attrs))
+        self.assertIsNotNone(entry)
+        self.assertTrue(self.attrs_belong_to_entry(self._root_servo_dev_attrs, entry))
+        self.assertEqual(len(hierarchy.get_cluster_root_servos()), 1)
+        self.assertEqual(len(hierarchy.get_cluster_non_root_servos()), 0)
+        log_output = "\n".join(logs.output)
+        self.assertIn("Skipping USB device", log_output)
+        self.assertIn(missing_serial_attrs["hub_port_path"], log_output)
+
 
 class TestServoDeviceEntry(unittest.TestCase):
     """Test ServoDeviceEntry class logic."""

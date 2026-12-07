@@ -67,6 +67,23 @@ class TestDevice(unittest.TestCase):
         )
         self.assertIsNone(res)
 
+    @unittest.mock.patch(
+        "servo.utils.usb_hierarchy.Hierarchy.get_all_usb_device_sysfs_paths",
+        unittest.mock.MagicMock(return_value=["/path/1/a/b/c", "/path/2/a/b/c"]),
+    )
+    @unittest.mock.patch(
+        "servo.utils.usb_hierarchy.Hierarchy.serial_from_sysfs",
+        unittest.mock.MagicMock(
+            side_effect=[usb_hierarchy.HierarchyError("missing serial"), "id"]
+        ),
+    )
+    def test__usb_path_skips_hierarchy_error(self):
+        """Test _usb_path() skips devices whose serial sysfs cannot be read."""
+        d = device.Device()
+        res = d._usb_path("id")
+
+        self.assertEqual(res, "/path/2/a/b/c")
+
     def test_usb_path(self):
         """Test usb_path()."""
         d = device.Device()

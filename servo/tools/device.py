@@ -65,7 +65,15 @@ class Device(tool.Tool):
         vid_pid_list = list(servo_dev_templates.SERVO_ID_DEFAULTS)
         devs = uh.Hierarchy.get_all_usb_device_sysfs_paths(vid_pid_list)
         for dev_path in devs:
-            dev_serial = uh.Hierarchy.serial_from_sysfs(dev_path)
+            try:
+                dev_serial = uh.Hierarchy.serial_from_sysfs(dev_path)
+            except uh.HierarchyError as err:
+                self._logger.warning(
+                    "Skipping USB device %r during serial lookup: %s",
+                    dev_path,
+                    err,
+                )
+                continue
             if dev_serial == serial:
                 return dev_path
         return None

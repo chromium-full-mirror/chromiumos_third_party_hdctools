@@ -2,8 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-
 """USB hierarchy class and helpers."""
+
 import collections
 import fcntl
 import logging
@@ -154,8 +154,13 @@ class Hierarchy:
         for vid, pid in vid_pid_list:
             vid_lookup[vid].append(pid)
         for path in usb_hierarchy.hierarchy.values():
-            vid = Hierarchy.vendor_id_from_sysfs(path)
-            pid = Hierarchy.product_id_from_sysfs(path)
+            try:
+                vid = Hierarchy.vendor_id_from_sysfs(path)
+                pid = Hierarchy.product_id_from_sysfs(path)
+            except HierarchyError as err:
+                # Device may disconnect or lack VID/PID sysfs files during scan.
+                logging.debug("Skipping USB device %r during scan: %s", path, err)
+                continue
             if None in vid_lookup[vid] or pid in vid_lookup[vid]:
                 # A device only matches if the vid/pid pair is known, or if the pid
                 # is a wildcard (pid = None)
@@ -180,12 +185,13 @@ class Hierarchy:
         usb_hierarchy = Hierarchy()
         dev_paths = []
         for path in usb_hierarchy.hierarchy.values():
-            path_vid = Hierarchy.vendor_id_from_sysfs(path)
-            path_pid = Hierarchy.product_id_from_sysfs(path)
             try:
+                path_vid = Hierarchy.vendor_id_from_sysfs(path)
+                path_pid = Hierarchy.product_id_from_sysfs(path)
                 path_serial = Hierarchy.serial_from_sysfs(path)
-            except HierarchyError:
-                # Not all devices have a serial file. In that case, ignore the device.
+            except HierarchyError as err:
+                # Device may disconnect or lack sysfs attribute files during scan.
+                logging.debug("Skipping USB device %r during scan: %s", path, err)
                 continue
             if (path_vid, path_pid, path_serial) == (vid, pid, serial):
                 dev_paths.append(path)
@@ -271,26 +277,33 @@ class Hierarchy:
           Content at |sysfs_path|/|dev_file| cast into |cast| on success
 
         Raises:
-          HierarchyError: if |sysfs_path|/|dev_file| does not exist
+          HierarchyError: if |sysfs_path|/|dev_file| cannot be opened, read, or
+            decoded as UTF-8
           HierarchyError: if |sysfs_path|/|dev_file|'s contents fail with |cast|
         """
         if not os.path.isabs(sysfs_path):
             sysfs_path = os.path.join(Hierarchy.SYSFS_PATH, sysfs_path)
         dev_file_full = os.path.join(sysfs_path, dev_file)
-        if not os.path.exists(dev_file_full):
+        try:
+            with open(dev_file_full, "r", encoding="utf-8") as devf:
+                content = devf.read().strip()
+        except FileNotFoundError as e:
             raise HierarchyError(
                 "Requested sysfs attribute at %r cannot be read "
                 "because the file cannot be found." % dev_file_full
-            )
-        with open(dev_file_full, "r", encoding="utf-8") as devf:
-            try:
-                content = devf.read().strip()
-                return cast(content)
-            except ValueError as e:
-                raise HierarchyError(
-                    "Unexpected content %r at sysfs file %r. %s"
-                    % (content, dev_file_full, str(e))
-                ) from e
+            ) from e
+        except (OSError, UnicodeDecodeError) as e:
+            raise HierarchyError(
+                "Requested sysfs attribute at %r cannot be read: %s"
+                % (dev_file_full, e)
+            ) from e
+        try:
+            return cast(content)
+        except ValueError as e:
+            raise HierarchyError(
+                "Unexpected content %r at sysfs file %r. %s"
+                % (content, dev_file_full, e)
+            ) from e
 
     @staticmethod
     def dev_num_from_sysfs(sysfs_path):
