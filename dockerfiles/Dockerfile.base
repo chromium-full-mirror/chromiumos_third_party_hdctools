@@ -303,28 +303,27 @@ RUN debuild -b -j$(nproc) -us -uc
 ######################################################################
 FROM debian:trixie-slim as firmware-installer
 
-RUN apt-get update --no-install-recommends  \
-    && apt-get install -y --no-install-recommends  \
-    apt-transport-https \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
     ca-certificates \
-    curl \
-    gnupg \
     python3 \
-    sudo \
+    wget \
     xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --link --from=clang-builder hdctools-docker-fake_9999-1_all.deb /
-RUN apt-get install -y /hdctools-docker-fake_9999-1_all.deb
-
-RUN echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" | sudo tee -a /etc/apt/sources.list.d/google-cloud-sdk.list
-RUN curl https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor | sudo tee /usr/share/keyrings/cloud.google.gpg
-RUN sudo apt-get update && sudo apt-get install -y google-cloud-cli
-
-RUN mkdir -p /usr/share/servo_updater/firmware/
-WORKDIR /usr/share/servo_updater/firmware/
-COPY /dockerfiles/servo_firmware_provision.py servo_firmware_provision.py
-RUN python3 servo_firmware_provision.py && rm servo_firmware_provision.py
+WORKDIR /out/usr/share/servo_updater/firmware/
+COPY /dockerfiles/servo_firmware_provision.py /tmp/servo_firmware_provision.py
+RUN python3 /tmp/servo_firmware_provision.py \
+    && rm -f /tmp/servo_firmware_provision.py \
+    && mkdir -p /out/usr/local/genesys /out/usr/share/ec-devutils /out/usr/share/cros_ec/tokens \
+    && wget -q https://storage.googleapis.com/fwupd-cache/GenesysLogic_Google_Servo_GL3590_64.18.cab \
+        -O /out/usr/local/genesys/GenesysLogic_Google_Servo_GL3590_64.18.cab \
+    && wget -q https://storage.googleapis.com/chromeos-localmirror/distfiles/cros_ec/npcx_monitor/npcx_monitor-2025.02.11.bin \
+        -O /out/usr/share/ec-devutils/npcx_monitor.bin \
+    && wget -q https://storage.googleapis.com/chromeos-localmirror/distfiles/cros_ec/rtk_flame/rts5915_flash_upload-16687.0.0.bin \
+        -O /out/usr/share/ec-devutils/rts5915_flash_upload.bin \
+    && wget -q https://storage.googleapis.com/chromeos-localmirror/distfiles/cros_ec/tokens/chromeos-ec-token-historical.bin \
+        -O /out/usr/share/cros_ec/tokens/historical.bin
 
 
 ######################################################################
@@ -381,21 +380,13 @@ RUN pip3  install  *.whl --break-system-packages
 WORKDIR /
 RUN rm -rf wheels
 
-# Install servo_firmware.
-RUN mkdir -p /usr/share/servo_updater/firmware/
-
-# Install servo_firmware.
-RUN mkdir -p /usr/share/servo_updater/firmware/
-COPY --link --from=firmware-installer /usr/share/servo_updater/firmware/ /usr/share/servo_updater/firmware/
+# Install servo firmware, hub firmware, EC monitors, and token DB.
+COPY --link --from=firmware-installer /out/ /
 
 COPY --link --from=chromiumos_overlays \
     /chromiumos-overlay/dev-embedded/libftdi/files/confs/*.conf \
     /usr/share/libftdi/
 
-# Install genesys hub firmware
-RUN mkdir -p /usr/local/genesys
-RUN wget https://storage.googleapis.com/fwupd-cache/GenesysLogic_Google_Servo_GL3590_64.18.cab \
-    -O /usr/local/genesys/GenesysLogic_Google_Servo_GL3590_64.18.cab
 COPY --link --from=fwupd-builder /fwupd_*.deb .
 RUN apt install -y ./fwupd_*.deb && apt-mark hold fwupd
 RUN rm *.deb
@@ -429,19 +420,6 @@ COPY --link --from=ec-builder /ec/util/openocd/* /usr/share/ec-devutils/
 # Microchip EC flash support
 RUN mkdir -p /util/mchp
 COPY --link --from=ec-builder /ec/util/mchp/crisis_rcvry_util.py /util/mchp
-
-# Fetch NPCX monitor from GCS
-RUN wget https://storage.googleapis.com/chromeos-localmirror/distfiles/cros_ec/npcx_monitor/npcx_monitor-2025.02.11.bin \
-    -O /usr/share/ec-devutils/npcx_monitor.bin
-
-# Fetch Realtek monitor from GCS
-RUN wget https://storage.googleapis.com/chromeos-localmirror/distfiles/cros_ec/rtk_flame/rts5915_flash_upload-16687.0.0.bin \
-    -O /usr/share/ec-devutils/rts5915_flash_upload.bin
-
-RUN mkdir -p /usr/share/cros_ec/tokens
-# Fetch EC Token Database from GCS
-RUN wget https://storage.googleapis.com/chromeos-localmirror/distfiles/cros_ec/tokens/chromeos-ec-token-historical.bin \
-    -O /usr/share/cros_ec/tokens/historical.bin
 
 # Install flashrom
 COPY --link --from=flashrom-builder /usr/local/sbin/flashrom /usr/local/sbin/

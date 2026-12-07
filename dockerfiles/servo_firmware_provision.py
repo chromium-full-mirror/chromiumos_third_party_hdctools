@@ -2,8 +2,11 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+from concurrent import futures
 import os
+import shutil
 import subprocess
+import urllib.request
 
 
 # TODO (anhdle): Update to track servo-firmware ebuild instead of hardcoding.
@@ -31,7 +34,7 @@ SERVO_MICRO_NAME_DEV = (
 # Alpha channel firmware
 SERVO_V4P1_NAME_ALPHA = "servo_v4p1_v2.0.29601-4fd1021ab"  # EC Legacy from 12/12/2025
 
-MIRROR_PATH = "gs://chromeos-localmirror/distfiles/"
+MIRROR_PATH = "https://storage.googleapis.com/chromeos-localmirror/distfiles/"
 
 # Temporary solution to the different file extensions
 GZ_FILES = [SWEETBERRY_NAME_PREV]
@@ -77,12 +80,18 @@ def create_sym_link(src, dst):
         os.symlink(src, dst)
 
 
+def download_file(url, dst):
+    """Downloads a single file over HTTPS."""
+    with urllib.request.urlopen(url, timeout=120) as resp, open(dst, "wb") as out_file:
+        shutil.copyfileobj(resp, out_file)
+
+
 def download_unpack(path, tar_files):
-    """Download the tarball from Google Cloud storage, untar, clean up.
+    """Download the tarball from Google Cloud Storage, untar, clean up.
 
     Args:
-        path (str): path to the gs bucket.
-        tar_files (list): List of base names of the ""tarball"" and binary
+        path (str): Base HTTPS URL for the distfiles bucket.
+        tar_files (list): List of base names of the tarball and binary.
     """
     tar_bin_mapping = {}
     for base_name in tar_files:
@@ -95,13 +104,18 @@ def download_unpack(path, tar_files):
 
         tar_bin_mapping[tar_name] = bin_name
 
-    files_to_copy = [path + tar_name for tar_name in list(tar_bin_mapping.keys())]
+    with futures.ThreadPoolExecutor() as executor:
+        tasks = [
+            executor.submit(download_file, path + tar_name, tar_name)
+            for tar_name in tar_bin_mapping
+        ]
+        for task in tasks:
+            task.result()
 
-    subprocess.check_call(["gsutil", "-m", "cp"] + files_to_copy + ["."])
     for tar_name, bin_name in tar_bin_mapping.items():
         subprocess.check_call(["tar", "--no-same-owner", "-xf", tar_name])
         os.remove(tar_name)
-        os.chmod(bin_name, 420)
+        os.chmod(bin_name, 0o644)
 
 
 def main():
