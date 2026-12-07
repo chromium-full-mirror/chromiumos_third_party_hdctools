@@ -10,10 +10,11 @@ steps:
   - --destination=us-docker.pkg.dev/$PROJECT_ID/servod/servod:latest
   - --destination=us-docker.pkg.dev/$PROJECT_ID/servod/servod:$_COMMIT_SHA
   - --cache=true
+  - --cache-repo=us-docker.pkg.dev/$PROJECT_ID/servod-private/cache/servod
   - --cache-ttl=24h
   - --reproducible=true
-  - --build-arg=BUILDER_BASE_IMG=us-docker.pkg.dev/$PROJECT_ID/servod/servod-builder-base:latest
-  - --build-arg=BASE_IMG=us-docker.pkg.dev/$PROJECT_ID/servod/servod-base:latest
+  - --build-arg=BUILDER_BASE_IMG=us-docker.pkg.dev/$PROJECT_ID/servod-private/servod-builder-base:latest
+  - --build-arg=BASE_IMG=us-docker.pkg.dev/$PROJECT_ID/servod-private/servod-base:latest
   - -f=/workspace/dockerfiles/Dockerfile
 
 options:

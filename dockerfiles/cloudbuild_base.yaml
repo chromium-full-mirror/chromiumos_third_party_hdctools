@@ -7,9 +7,10 @@ steps:
 - name: 'gcr.io/kaniko-project/executor:latest'
   id: 'build-builder-base'
   args:
-  - --destination=us-docker.pkg.dev/$PROJECT_ID/servod/servod-builder-base:latest
+  - --destination=us-docker.pkg.dev/$PROJECT_ID/servod-private/servod-builder-base:latest
   - --target=hdctools-builder-base
   - --cache=true
+  - --cache-repo=us-docker.pkg.dev/$PROJECT_ID/servod-private/cache/servod
   - --cache-ttl=24h
   - --reproducible=true
   - -f=/workspace/dockerfiles/Dockerfile.base
@@ -17,9 +18,10 @@ steps:
 - name: 'gcr.io/kaniko-project/executor:latest'
   id: 'build-base'
   args:
-  - --destination=us-docker.pkg.dev/$PROJECT_ID/servod/servod-base:latest
+  - --destination=us-docker.pkg.dev/$PROJECT_ID/servod-private/servod-base:latest
   - --target=base
   - --cache=true
+  - --cache-repo=us-docker.pkg.dev/$PROJECT_ID/servod-private/cache/servod
   - --cache-ttl=24h
   - --reproducible=true
   - -f=/workspace/dockerfiles/Dockerfile.base
