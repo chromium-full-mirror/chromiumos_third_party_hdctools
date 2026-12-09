@@ -13,12 +13,16 @@ from ec3po import interpreter
 class MockFd:
     def __init__(self, fd):
         self.fd = fd
+        self.closed = False
         self.close_called = False
 
     def fileno(self):
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
         return self.fd
 
     def close(self):
+        self.closed = True
         self.close_called = True
 
 
@@ -38,7 +42,7 @@ def test_interpreter_start_loop(mock_epoll):
 
     mock_epoll_instance = mock.Mock()
     mock_epoll_instance.__enter__ = mock.Mock(return_value=mock_epoll_instance)
-    mock_epoll_instance.__exit__ = mock.Mock()
+    mock_epoll_instance.__exit__ = mock.Mock(return_value=False)
     mock_epoll.return_value = mock_epoll_instance
 
     shutdown_pipe = MockFd(99)
@@ -77,7 +81,7 @@ def test_interpreter_start_loop_error_handling(mock_epoll):
 
     mock_epoll_instance = mock.Mock()
     mock_epoll_instance.__enter__ = mock.Mock(return_value=mock_epoll_instance)
-    mock_epoll_instance.__exit__ = mock.Mock()
+    mock_epoll_instance.__exit__ = mock.Mock(return_value=False)
     mock_epoll.return_value = mock_epoll_instance
 
     mock_interp.handle_user_data.side_effect = EOFError("test eof")
@@ -114,7 +118,7 @@ def test_interpreter_start_loop_oserror(mock_epoll):
 
     mock_epoll_instance = mock.Mock()
     mock_epoll_instance.__enter__ = mock.Mock(return_value=mock_epoll_instance)
-    mock_epoll_instance.__exit__ = mock.Mock()
+    mock_epoll_instance.__exit__ = mock.Mock(return_value=False)
     mock_epoll.return_value = mock_epoll_instance
 
     mock_interp.handle_ec_data.side_effect = OSError("test oserror")

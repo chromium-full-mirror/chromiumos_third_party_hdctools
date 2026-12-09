@@ -29,7 +29,7 @@ def test_console_start_loop_controller(_mock_close, mock_read, mock_epoll):
 
     mock_epoll_instance = mock.Mock()
     mock_epoll_instance.__enter__ = mock.Mock(return_value=mock_epoll_instance)
-    mock_epoll_instance.__exit__ = mock.Mock()
+    mock_epoll_instance.__exit__ = mock.Mock(return_value=False)
     mock_epoll.return_value = mock_epoll_instance
 
     shutdown_pipe = mock.Mock()
@@ -73,7 +73,7 @@ def test_console_start_loop_interface(_mock_close, mock_read, mock_epoll):
 
     mock_epoll_instance = mock.Mock()
     mock_epoll_instance.__enter__ = mock.Mock(return_value=mock_epoll_instance)
-    mock_epoll_instance.__exit__ = mock.Mock()
+    mock_epoll_instance.__exit__ = mock.Mock(return_value=False)
     mock_epoll.return_value = mock_epoll_instance
 
     shutdown_pipe = mock.Mock()
@@ -116,7 +116,7 @@ def test_console_start_loop_interface_eof(_mock_close, mock_read, mock_epoll):
 
     mock_epoll_instance = mock.Mock()
     mock_epoll_instance.__enter__ = mock.Mock(return_value=mock_epoll_instance)
-    mock_epoll_instance.__exit__ = mock.Mock()
+    mock_epoll_instance.__exit__ = mock.Mock(return_value=False)
     mock_epoll.return_value = mock_epoll_instance
 
     shutdown_pipe = mock.Mock()
@@ -160,7 +160,7 @@ def test_console_start_loop_interface_oserror(_mock_close, mock_read, mock_epoll
 
     mock_epoll_instance = mock.Mock()
     mock_epoll_instance.__enter__ = mock.Mock(return_value=mock_epoll_instance)
-    mock_epoll_instance.__exit__ = mock.Mock()
+    mock_epoll_instance.__exit__ = mock.Mock(return_value=False)
     mock_epoll.return_value = mock_epoll_instance
 
     shutdown_pipe = mock.Mock()
