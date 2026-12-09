@@ -7,8 +7,9 @@ steps:
 - name: 'gcr.io/kaniko-project/executor:latest'
   id: 'build'
   args:
-  - --destination=us-docker.pkg.dev/$PROJECT_ID/servod/dev_env:latest
+  - --destination=us-docker.pkg.dev/$PROJECT_ID/servod-private/dev_env:latest
   - --cache=true
+  - --cache-repo=us-docker.pkg.dev/$PROJECT_ID/servod-private/cache/dev_env
   - --cache-ttl=96h
   - -f=development_environment/Dockerfile
 
