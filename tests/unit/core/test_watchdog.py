@@ -2,6 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import os
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
@@ -9,7 +10,6 @@ from servo.core import watchdog
 
 
 class TestDeviceWatchdog:
-
     def test_init(self):
         mock_servod = MagicMock()
         dev1 = MagicMock()
@@ -31,20 +31,17 @@ class TestDeviceWatchdog:
         assert wd.done.is_set() is True
 
     @patch("servo.core.watchdog.os.kill")
-    @patch("servo.core.watchdog.os.getpid")
-    def test_disconnect(self, mock_getpid, mock_kill):
+    def test_disconnect(self, mock_kill):
         mock_servod = MagicMock()
         wd = watchdog.DeviceWatchdog(mock_servod)
-        mock_getpid.return_value = 1234
 
         wd.disconnect("test_device")
 
-        mock_kill.assert_called_with(1234, watchdog.signal.SIGTERM)
+        mock_kill.assert_called_with(os.getpid(), watchdog.signal.SIGTERM)
         assert wd.done.is_set() is True
 
     @patch("servo.core.watchdog.os.kill")
-    @patch("servo.core.watchdog.os.getpid")
-    def test_run_success(self, unused_mock_getpid, unused_mock_kill):
+    def test_run_success(self, unused_mock_kill):
         mock_servod = MagicMock()
         mock_dev = MagicMock()
         mock_dev.get_id.return_value = (0x18D1, 0x501A, "12345")
@@ -58,8 +55,7 @@ class TestDeviceWatchdog:
         assert mock_dev.is_connected.called
 
     @patch("servo.core.watchdog.os.kill")
-    @patch("servo.core.watchdog.os.getpid")
-    def test_run_reconnect(self, unused_mock_getpid, mock_kill):
+    def test_run_reconnect(self, mock_kill):
         mock_servod = MagicMock()
         mock_dev = MagicMock()
         mock_dev.get_id.return_value = (0x18D1, 0x501A, "12345")
@@ -142,10 +138,7 @@ class TestDeviceWatchdog:
         mock_servod.reinitialize.assert_not_called()
 
     @patch("servo.core.watchdog.os.kill")
-    @patch("servo.core.watchdog.os.getpid")
-    def test_run_reinit_failure_retries_only_failed_device(
-        self, unused_mock_getpid, mock_kill
-    ):
+    def test_run_reinit_failure_retries_only_failed_device(self, mock_kill):
         """Transient reinit failure retries on the next poll without deadlock."""
         mock_servod = MagicMock()
         v4p1_dev = MagicMock()
@@ -178,8 +171,7 @@ class TestDeviceWatchdog:
         mock_kill.assert_not_called()
 
     @patch("servo.core.watchdog.os.kill")
-    @patch("servo.core.watchdog.os.getpid")
-    def test_run_reconnect_fail(self, unused_mock_getpid, unused_mock_kill):
+    def test_run_reconnect_fail(self, unused_mock_kill):
         mock_servod = MagicMock()
         mock_dev = MagicMock()
         mock_dev.get_id.return_value = (0x18D1, 0x501A, "12345")
@@ -196,8 +188,7 @@ class TestDeviceWatchdog:
             wd.run()
 
     @patch("servo.core.watchdog.os.kill")
-    @patch("servo.core.watchdog.os.getpid")
-    def test_run_disconnect(self, unused_mock_getpid, unused_mock_kill):
+    def test_run_disconnect(self, unused_mock_kill):
         mock_servod = MagicMock()
         mock_dev = MagicMock()
         mock_dev.get_id.return_value = (0x18D1, 0x501A, "12345")
