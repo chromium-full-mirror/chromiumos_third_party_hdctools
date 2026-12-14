@@ -4,37 +4,11 @@
 
 """Build the Servod python code into an distribution package."""
 
-import importlib
+import importlib.util
 import os
-import sys
 
 from setuptools import setup
 from setuptools.command import build_py
-
-
-def generate_proto(proto_dir, source):
-    """Invokes the Protocol Compiler to generate stubs from the given .proto file."""
-    # pylint: disable=import-outside-toplevel,import-error
-    import grpc_tools
-    import grpc_tools.protoc
-
-    # We want the output in the same directory as the source for the servo package
-    # but we must ensure paths are absolute or relative to the setup.py location.
-
-    protoc_command = [
-        "grpc_tools.protoc",
-        f"-I{os.path.dirname(proto_dir)}",
-        f"-I{proto_dir}",
-        # Add grpc_tools include path
-        f"-I{os.path.join(os.path.dirname(grpc_tools.__file__), '_proto')}",
-        f"--python_out={os.path.dirname(proto_dir)}",
-        f"--grpc_python_out={os.path.dirname(proto_dir)}",
-        os.path.join(proto_dir, source),
-    ]
-
-    if grpc_tools.protoc.main(protoc_command) != 0:
-        sys.stderr.write(f"Error: {protoc_command} failed\n")
-        sys.exit(-1)
 
 
 class ServoBuildPy(build_py.build_py):
@@ -47,23 +21,48 @@ class ServoBuildPy(build_py.build_py):
         spec = importlib.util.spec_from_file_location(
             module_name, os.path.join(data_dir, f"{module_name}.py")
         )
-        module = importlib.util.spec_from_file_location(
-            module_name, os.path.join(data_dir, f"{module_name}.py")
-        )
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         module.GenerateINAControls(data_dir)
 
     def build_protos(self):
-        """Build all protos in common/proto."""
-        proto_dir = os.path.join(os.path.dirname(__file__), "common", "proto")
+        """Build all protos in common/proto using servo/grpc.py if needed."""
+        servo_dir = os.path.dirname(os.path.realpath(__file__))
+        proto_dir = os.path.join(servo_dir, "common", "proto")
         if not os.path.exists(proto_dir):
             return
 
-        for f in os.listdir(proto_dir):
-            if f.endswith(".proto"):
-                print(f"Generating stubs for {f}...")
-                generate_proto(proto_dir, f)
+        plugin_path = os.path.join(servo_dir, "protoc-gen-custom_grpc")
+        plugin_mtime = (
+            os.path.getmtime(plugin_path) if os.path.exists(plugin_path) else 0
+        )
+
+        needs_build = False
+        for fname in os.listdir(proto_dir):
+            if not fname.endswith(".proto"):
+                continue
+            stem = fname[: -len(".proto")]
+            src_mtime = max(
+                os.path.getmtime(os.path.join(proto_dir, fname)),
+                plugin_mtime,
+            )
+            for suffix in ("_pb2.py", "_grpc.py", "_grpc_aio.py"):
+                dst = os.path.join(proto_dir, f"{stem}{suffix}")
+                if not os.path.exists(dst) or os.path.getmtime(dst) < src_mtime:
+                    needs_build = True
+                    break
+            if needs_build:
+                break
+
+        if not needs_build:
+            return
+
+        spec = importlib.util.spec_from_file_location(
+            "servo_grpc_gen", os.path.join(servo_dir, "grpc.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.build()
 
     def run(self):
         """Build INA maps and protos."""

@@ -33,7 +33,6 @@ mypy_path = "."
 [tool.coverage.run]
 omit = [
     '*pb2.py',
-    '*pb2_grpc.py',
     '*_grpc_aio.py',
     '*_grpc.py',
     '*/protoc-gen-custom_grpc.py',
@@ -45,7 +44,6 @@ omit = [
 [tool.coverage.report]
 omit = [
     '*pb2.py',
-    '*pb2_grpc.py',
     '*_grpc_aio.py',
     '*_grpc.py',
     '*/protoc-gen-custom_grpc.py',
