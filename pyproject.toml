@@ -35,7 +35,6 @@ omit = [
     '*pb2.py',
     '*_grpc_aio.py',
     '*_grpc.py',
-    '*/protoc-gen-custom_grpc.py',
     '*/_utils.py',
     '*/tests/fixtures/*',
     '*/data/*'
@@ -46,7 +45,6 @@ omit = [
     '*pb2.py',
     '*_grpc_aio.py',
     '*_grpc.py',
-    '*/protoc-gen-custom_grpc.py',
     '*/_utils.py',
     '*/tests/fixtures/*',
     '*/data/*'
