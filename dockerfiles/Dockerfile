@@ -47,7 +47,6 @@ FROM ${BASE_IMG}
 RUN apt-get update \
     && apt-mark hold fwupd hdctools-docker-fake \
     && apt-get -y dist-upgrade \
-    && apt-get remove --purge -y python3-pip python3-mypy pylint \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --link --from=hdctools-builder /out/ /

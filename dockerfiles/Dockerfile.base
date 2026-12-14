@@ -39,8 +39,6 @@ RUN apt-get update \
     libtool \
     pkg-config \
     python3 \
-    python3-setuptools \
-    python3-wheel \
     uuid-dev \
     wget \
     && rm -rf /var/lib/apt/lists/* \
@@ -102,14 +100,23 @@ RUN apt-get update \
 ######################################################################
 FROM libftdi as hdctools-builder-base
 
-COPY dockerfiles/requirements_base.txt /tmp/requirements_base.txt
+COPY dockerfiles/requirements_builder.txt /tmp/requirements_builder.txt
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
     python3-pip \
     python3-packaging \
     && rm -rf /var/lib/apt/lists/* \
-    && pip3 install --no-cache-dir --require-hashes --ignore-installed -r /tmp/requirements_base.txt --break-system-packages \
+    && pip3 install --no-cache-dir --require-hashes --ignore-installed -r /tmp/requirements_builder.txt --break-system-packages \
+    && rm -f /tmp/requirements_builder.txt
+
+######################################################################
+FROM hdctools-builder-base as python-runtime-deps
+
+COPY dockerfiles/requirements_base.txt /tmp/requirements_base.txt
+
+RUN pip3 install --no-cache-dir --no-deps --ignore-installed --require-hashes \
+    --root=/out --break-system-packages -r /tmp/requirements_base.txt \
     && rm -f /tmp/requirements_base.txt
 
 ######################################################################
@@ -337,7 +344,6 @@ RUN sort -u /version-*.txt > /versions.txt
 FROM debian:trixie-slim as base
 
 COPY --from=clang-builder /hdctools-docker-fake_9999-1_all.deb /tmp/
-COPY dockerfiles/requirements_base.txt /tmp/requirements_base.txt
 
 RUN printf 'path-exclude=/usr/share/doc/*\npath-exclude=/usr/share/man/*\npath-exclude=/usr/share/info/*\npath-exclude=/usr/share/locale/*\npath-include=/usr/share/locale/en*\n' \
         > /etc/dpkg/dpkg.cfg.d/01_nodoc \
@@ -358,18 +364,14 @@ RUN printf 'path-exclude=/usr/share/doc/*\npath-exclude=/usr/share/man/*\npath-e
     python3-backoff \
     python3-packaging \
     python3-pexpect \
-    python3-pip \
     python3-requests \
     python3-serial \
     python3-usb \
     usbutils \
-    && pip3 install --no-cache-dir --require-hashes --ignore-installed -r /tmp/requirements_base.txt --break-system-packages \
-    && apt-get purge --auto-remove -y python3-pip \
     && update-alternatives --set ip6tables /usr/sbin/ip6tables-nft \
     && apt-get install -y /tmp/hdctools-docker-fake_9999-1_all.deb \
     && apt-mark hold hdctools-docker-fake \
     && rm -rf /tmp/hdctools-docker-fake_9999-1_all.deb \
-        /tmp/requirements_base.txt \
         /var/lib/apt/lists/* \
         /var/cache/apt/archives/*.deb \
         /var/cache/debconf/* \
@@ -382,8 +384,9 @@ RUN apt-get install -y /tmp/fwupd_*.deb \
     && apt-mark hold fwupd \
     && rm -f /tmp/fwupd_*.deb
 
-# Install runtime libraries, pigweed tokenizer, firmware, and tools.
+# Install runtime libraries, python deps, pigweed tokenizer, firmware, and tools.
 COPY --link --from=libusb-builder /out-runtime/ /
+COPY --link --from=python-runtime-deps /out/ /
 COPY --link --from=pigweed-builder /out/ /
 COPY --link --from=firmware-installer /out/ /
 COPY --link --from=chromiumos_overlays \
