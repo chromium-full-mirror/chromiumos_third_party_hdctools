@@ -127,6 +127,10 @@
     <params clobber_ok='' port_count="0"/>
   </control>
   <control>
+    <name>ec_has_pd_stack</name>
+    <params clobber_ok="patch" cmd="get" value="no"/>
+  </control>
+  <control>
     <name>init_keyboard</name>
     <doc>initialize keyboard handler</doc>
     <params  map="onoff" init="on" drv="kb_handler_init" interface="servo"
