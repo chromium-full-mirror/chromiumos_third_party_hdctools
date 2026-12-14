@@ -101,7 +101,6 @@ setup(
             "data/*.xml",
             "data/*.scenario",
             "data/*.board",
-            "common/proto/*.proto",
             "common/proto/*.textproto",
         ],
     },
