@@ -68,7 +68,9 @@ class Device(tool.Tool):
             try:
                 dev_serial = uh.Hierarchy.serial_from_sysfs(dev_path)
             except uh.HierarchyError as err:
-                self._logger.warning(
+                # servodtool sends >= INFO logs to stdout, which usb-path
+                # callers parse as a single sysfs path.
+                self._logger.debug(
                     "Skipping USB device %r during serial lookup: %s",
                     dev_path,
                     err,
