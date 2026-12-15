@@ -4,6 +4,7 @@
 """Unit-tests to ensure that servodtool device works as intended."""
 
 import argparse
+import logging
 import time
 import unittest
 import unittest.mock
@@ -67,22 +68,57 @@ class TestDevice(unittest.TestCase):
         )
         self.assertIsNone(res)
 
-    @unittest.mock.patch(
-        "servo.utils.usb_hierarchy.Hierarchy.get_all_usb_device_sysfs_paths",
-        unittest.mock.MagicMock(return_value=["/path/1/a/b/c", "/path/2/a/b/c"]),
+    @unittest.mock.patch.object(
+        usb_hierarchy.Hierarchy,
+        "get_all_usb_device_sysfs_paths",
+        autospec=True,
+        return_value=["/path/1/a/b/c", "/path/2/a/b/c"],
     )
-    @unittest.mock.patch(
-        "servo.utils.usb_hierarchy.Hierarchy.serial_from_sysfs",
-        unittest.mock.MagicMock(
-            side_effect=[usb_hierarchy.HierarchyError("missing serial"), "id"]
-        ),
+    @unittest.mock.patch.object(
+        usb_hierarchy.Hierarchy,
+        "serial_from_sysfs",
+        autospec=True,
+        side_effect=[usb_hierarchy.HierarchyError("missing serial"), "id"],
     )
-    def test__usb_path_skips_hierarchy_error(self):
-        """Test _usb_path() skips devices whose serial sysfs cannot be read."""
-        d = device.Device()
-        res = d._usb_path("id")
+    def test_given_unreadable_serial_when_lookup_then_skips_without_info_log(
+        self,
+        _mock_serial_from_sysfs: unittest.mock.MagicMock,
+        _mock_get_all_usb_device_sysfs_paths: unittest.mock.MagicMock,
+    ) -> None:
+        device_tool = device.Device()
 
-        self.assertEqual(res, "/path/2/a/b/c")
+        with self.assertLogs(level=logging.DEBUG) as captured_logs:
+            result = device_tool._usb_path("id")
+
+        self.assertEqual(result, "/path/2/a/b/c")
+        for record in captured_logs.records:
+            self.assertLess(record.levelno, logging.INFO)
+        self.assertIn("Skipping USB device", "\n".join(captured_logs.output))
+
+    @unittest.mock.patch.object(
+        usb_hierarchy.Hierarchy,
+        "get_all_usb_device_sysfs_paths",
+        autospec=True,
+        return_value=["/path/1/a/b/c", "/path/2/a/b/c"],
+    )
+    @unittest.mock.patch.object(
+        usb_hierarchy.Hierarchy,
+        "serial_from_sysfs",
+        autospec=True,
+        side_effect=[usb_hierarchy.HierarchyError("missing serial"), "id"],
+    )
+    def test_given_unreadable_serial_when_usb_path_then_only_target_logged(
+        self,
+        _mock_serial_from_sysfs: unittest.mock.MagicMock,
+        _mock_get_all_usb_device_sysfs_paths: unittest.mock.MagicMock,
+    ) -> None:
+        device_tool = device.Device()
+        arguments = argparse.Namespace(serial="id")
+
+        with self.assertLogs(level=logging.INFO) as captured_logs:
+            device_tool.usb_path(arguments)
+
+        self.assertEqual(captured_logs.output, ["INFO:Device:/path/2/a/b/c"])
 
     def test_usb_path(self):
         """Test usb_path()."""
