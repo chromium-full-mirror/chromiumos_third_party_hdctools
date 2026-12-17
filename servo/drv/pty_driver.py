@@ -25,6 +25,10 @@ class PtyError(hw_driver.HwDriverError):
     """Exception class for pty errors."""
 
 
+class PtyOutputMismatchError(PtyError):
+    """Exception raised when PTY output does not match expected regex."""
+
+
 UART_PARAMS = {
     "uart_cmd": None,
     "uart_flush": True,
@@ -470,11 +474,13 @@ class PtyDriver(hw_driver.HwDriver):
                     msg = (
                         "No expected output was received. There was output: %s" % output
                     )
+                    error_cls = PtyOutputMismatchError
                 else:
                     msg = "No data was sent from the pty."
+                    error_cls = PtyError
                 if hasattr(self._interface, "_source"):
                     msg = "%s: %s" % (self._interface._source, msg)
-                raise PtyError(msg)
+                raise error_cls(msg)
             finally:
                 # Reenable capturing the console output
                 self._interface.resume_capture()

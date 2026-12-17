@@ -18,6 +18,21 @@ import time
 from servo.drv import pty_driver
 
 
+# Match from Rdd: through a line-start '>' prompt rather than the echoed
+# 'ccdstate' command, which asynchronous Cr50 logs (such as 'AP off') can
+# split mid-echo. Anchoring '>' to a newline avoids mid-line '>' matches in
+# streaming logs (such as '->' or '<Invalid>').
+_CCDSTATE_RDD_PROMPT_PATTERN = r"Rdd:[ \t]+\S+.*[\r\n]+>"
+
+# Retry ccdstate once when an asynchronous Cr50 log splits the response
+# itself and causes a mismatch or corrupted KeepAlive token; 2 attempts
+# recover a single transient log collision without doubling timeouts on
+# unresponsive consoles.
+_CCDSTATE_MAX_ATTEMPTS = 2
+
+_KEEPALIVE_RE = re.compile(r"KeepAlive:[ \t]*(?P<keepalive>\S*)")
+
+
 def restricted_command(func):
     """Decorator for methods which use restricted console command."""
 
@@ -59,9 +74,7 @@ class cr50(pty_driver.PtyDriver):
     PROMPT_DETECTION_TRIES = 3
     PROMPT_DETECTION_INTERVAL = 1
 
-    RDD_RE = re.compile(
-        r"Rdd:\s+(?P<rdd>\S+)[\r\n]+(KeepAlive:\s+(?P<keepalive>\S+)\s)?"
-    )
+    RDD_RE = re.compile(r"Rdd:[ \t]+(?P<rdd>\S+)")
 
     def _drv_init(self):
         """Driver specific initializer."""
@@ -182,26 +195,70 @@ class cr50(pty_driver.PtyDriver):
         result = self._issue_cmd_get_results("ccdstate", [r"%s:([^\n]*)\n" % cap])
         return result[0][1].strip()
 
-    def _Get_ccd_keepalive_en(self):
-        """Getter of ccd_keepalive_en.
+    def _Get_ccd_keepalive_en(self) -> int:
+        """Gets whether Cr50 CCD keepalive is enabled.
 
         Returns:
-          0: keepalive disabled.
-          1: keepalive enabled.
+          0 if keepalive is disabled, or 1 if keepalive is enabled.
+
+        Raises:
+          cr50Error: If the Cr50 UART is unresponsive, the ccdstate output
+            lacks an Rdd field, or the KeepAlive field is unreadable after
+            retrying.
+          pty_driver.PtyError: If reading ccdstate from the PTY fails (such as
+            no data received, write failure, or repeated output mismatch).
         """
-        result = self._issue_cmd_get_results("ccdstate", ["ccdstate.*>"])[0]
-        rddstate = self.RDD_RE.search(result)
-        if not rddstate:
-            raise cr50Error("Unable to get rdd output %r" % result)
-        # Older versions of cr50 don't have a devoted KeepAlive field. Use the
-        # keepalive output where possible.
-        # Check for shorter strings in case servo drops output.
-        keepalive = rddstate.group("keepalive")
-        if keepalive:
-            state = "ena" in keepalive
-        else:
-            state = "keep" in rddstate.group("rdd")
-        return int(state)
+        for attempt in range(_CCDSTATE_MAX_ATTEMPTS):
+            is_last_attempt = attempt + 1 >= _CCDSTATE_MAX_ATTEMPTS
+            try:
+                result = self._issue_cmd_get_results(
+                    "ccdstate", [_CCDSTATE_RDD_PROMPT_PATTERN]
+                )[0]
+            except pty_driver.PtyOutputMismatchError as pty_error:
+                if is_last_attempt:
+                    raise
+                self._logger.warning(
+                    "Retrying ccdstate after unexpected console output: %s",
+                    pty_error,
+                )
+                continue
+
+            rdd_match = self.RDD_RE.search(result)
+            if not rdd_match:
+                raise cr50Error("Unable to get rdd output %r" % result)
+
+            # Older versions of cr50 don't have a devoted KeepAlive field. Use
+            # the KeepAlive output where possible, checking shorter substrings
+            # in case servo drops output.
+            keepalive_match = _KEEPALIVE_RE.search(result)
+            if keepalive_match:
+                keepalive = keepalive_match.group("keepalive")
+                if "ena" in keepalive:
+                    return 1
+                if "dis" in keepalive:
+                    return 0
+                if is_last_attempt:
+                    raise cr50Error("Unable to get keepalive output %r" % result)
+                self._logger.warning(
+                    "Retrying ccdstate after corrupted KeepAlive token: %r",
+                    keepalive,
+                )
+                continue
+
+            # Firmware that prints CCD_MODE: always prints KeepAlive:, so a
+            # missing KeepAlive: field indicates an async log split the label.
+            if "CCD_MODE:" in result:
+                if is_last_attempt:
+                    raise cr50Error("Unable to get keepalive output %r" % result)
+                self._logger.warning(
+                    "Retrying ccdstate after missing KeepAlive field: %r",
+                    result,
+                )
+                continue
+
+            return int("keep" in rdd_match.group("rdd"))
+
+        raise cr50Error("Exhausted ccdstate attempts without a result")
 
     def _Set_ccd_keepalive_en(self, value):
         """Setter of ccd_keepalive_en.
