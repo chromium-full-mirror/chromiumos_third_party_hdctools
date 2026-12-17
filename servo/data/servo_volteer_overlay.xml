@@ -32,8 +32,10 @@
           <item key="1">
             <!-- Wait for EC to finish EFS2 RO->RW sysjump if just reset. -->
             <item>sleep:1</item>
-            <!-- Cancel any pending reboots to avoid unexpected behavior. -->
+            <!-- Silence EC console (flashing resets EC, restoring default chan) and cancel any pending reboots. -->
             <item>active.ec_uart_regexp:None</item>
+            <item>active.ec_uart_cmd:chan 0</item>
+            <item>sleep:0.2</item>
             <item>active.ec_uart_cmd:reboot cancel</item>
             <item>active.ec_uart_cmd:apshutdown</item>
             <item>sleep:5</item>
@@ -41,7 +43,9 @@
             <!-- Halt the power sequencing by de-asserting EC_PCH_RSMRST_ODL. -->
             <item>sleep:0.2</item>
             <item>active.ec_uart_cmd:gpioset ec_pch_rsmrst_odl 0</item>
+            <item>sleep:0.2</item>
             <item>active.ec_uart_cmd:gpioset ec_pch_rsmrst_odl 0</item>
+            <item>sleep:0.2</item>
             <!-- Disconnect consoles to prevent TT congestion -->
             <item>cpu_ec3po_interp_connect:off</item>
             <item>ec_ec3po_interp_connect:off</item>
