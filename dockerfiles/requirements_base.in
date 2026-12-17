@@ -1,2 +1,2 @@
 grpcio==1.68.1
-protobuf==5.28.3
+protobuf==5.29.6
