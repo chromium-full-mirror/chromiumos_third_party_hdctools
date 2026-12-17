@@ -58,12 +58,7 @@ FROM ${BASE_IMG}
 RUN apt-get update \
     && apt-mark hold fwupd hdctools-docker-fake \
     && apt-get -y dist-upgrade \
-<<<<<<< HEAD   (fb35a4e35b7efe9038d11d6f6c25fcdb27a73a51 coolum: add overlay for ocelot_coolum)
     && apt-get install -y --no-install-recommends sudo \
-||||||| BASE   (b9b3e21bb7247234af4f59572dee6117651d2481 dockerfiles: stop regenerating gRPC stubs in start_servod.sh)
-    && apt-get remove --purge -y python3-pip python3-mypy pylint \
-=======
->>>>>>> CHANGE (85d3cfdffee4284c9ff6bfe215c7b155b96cab45 dockerfiles: drop grpcio-tools, setuptools, and pip from ser)
     && rm -rf /var/lib/apt/lists/*
 
 

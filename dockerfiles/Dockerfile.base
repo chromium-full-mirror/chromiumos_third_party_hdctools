@@ -36,16 +36,10 @@ RUN apt-get update \
     libtool \
     pkg-config \
     python3 \
-<<<<<<< HEAD   (fb35a4e35b7efe9038d11d6f6c25fcdb27a73a51 coolum: add overlay for ocelot_coolum)
     python3-setuptools \
     python3-wheel \
     python3-grpc-tools \
     python3-grpcio \
-||||||| BASE   (b9b3e21bb7247234af4f59572dee6117651d2481 dockerfiles: stop regenerating gRPC stubs in start_servod.sh)
-    python3-setuptools \
-    python3-wheel \
-=======
->>>>>>> CHANGE (85d3cfdffee4284c9ff6bfe215c7b155b96cab45 dockerfiles: drop grpcio-tools, setuptools, and pip from ser)
     uuid-dev \
     wget
 RUN update-alternatives --auto c++
@@ -193,167 +187,14 @@ RUN strip  /ec/extra/usb_updater/gsctool
 ######################################################################
 FROM libftdi as hdctools-builder-base
 
-COPY dockerfiles/requirements_builder.txt /tmp/requirements_builder.txt
+COPY dockerfiles/requirements_base.txt /tmp/requirements_base.txt
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
     python3-pip \
     python3-packaging \
     && rm -rf /var/lib/apt/lists/* \
-<<<<<<< HEAD   (fb35a4e35b7efe9038d11d6f6c25fcdb27a73a51 coolum: add overlay for ocelot_coolum)
     && pip3 install --require-hashes --ignore-installed -r /tmp/requirements_base.txt --break-system-packages
-||||||| BASE   (b9b3e21bb7247234af4f59572dee6117651d2481 dockerfiles: stop regenerating gRPC stubs in start_servod.sh)
-    && pip3 install --no-cache-dir --require-hashes --ignore-installed -r /tmp/requirements_base.txt --break-system-packages \
-    && rm -f /tmp/requirements_base.txt
-
-######################################################################
-FROM libftdi as ec-builder
-
-RUN git clone --depth 1 https://chromium.googlesource.com/chromiumos/third_party/flashmap /flashmap \
-    && cd /flashmap \
-    && make -j"$(nproc)" \
-    && make install \
-    && echo "flashmap $(git rev-parse HEAD)" >> /version.txt
-
-RUN git clone --depth 1 https://chromium.googlesource.com/chromiumos/platform/ec /ec \
-    && cd /ec \
-    && make -j"$(nproc)" build/host/util/iteflash BOARD=host \
-    && make -j"$(nproc)" build/host/util/itecomdbgr BOARD=host \
-    && make -j"$(nproc)" build/host/util/uartupdatetool BOARD=host \
-    && make -j"$(nproc)" build/host/util/stm32mon BOARD=host \
-    && make -j"$(nproc)" build/host/util/rtkupdate BOARD=host \
-    && make -j"$(nproc)" -C extra/usb_updater usb_updater2 \
-    && strip /ec/extra/usb_updater/usb_updater2 \
-        /ec/build/host/util/stm32mon \
-        /ec/build/host/util/uartupdatetool \
-        /ec/build/host/util/iteflash \
-        /ec/build/host/util/itecomdbgr \
-        /ec/build/host/util/rtkupdate \
-    && strip --strip-unneeded /usr/lib/libfmap.so* /usr/lib/libftdi*.so* \
-    && echo "ec $(git rev-parse HEAD)" >> /version.txt \
-    && mkdir -p /out/usr/sbin /out/usr/lib /out/usr/share/ec-devutils /out/util/mchp \
-    && cp /ec/extra/usb_updater/usb_updater2 \
-        /ec/build/host/util/stm32mon \
-        /ec/build/host/util/uartupdatetool \
-        /ec/build/host/util/iteflash \
-        /ec/build/host/util/itecomdbgr \
-        /ec/build/host/util/rtkupdate \
-        /ec/util/flash_ec \
-        /ec/util/uart_stress_tester.py \
-        /out/usr/sbin/ \
-    && chmod 755 /out/usr/sbin/* \
-    && cp -a /usr/lib/libfmap.so* /usr/lib/libftdi*.so* /out/usr/lib/ \
-    && cp -a /ec/util/openocd/* /out/usr/share/ec-devutils/ \
-    && cp /ec/util/mchp/crisis_rcvry_util.py /out/util/mchp/
-
-######################################################################
-FROM hdctools-builder-base as pigweed-builder
-ARG PIGWEED_URL=https://chromium.googlesource.com/chromiumos/third_party/pigweed/pigweed
-ARG PIGWEED_BRANCH=main
-
-WORKDIR /pigweed
-RUN git init \
-    && git remote add origin "${PIGWEED_URL}" \
-    && git sparse-checkout init --cone \
-    && git sparse-checkout set pw_tokenizer/py \
-    && git fetch --depth 1 --filter=blob:none origin "${PIGWEED_BRANCH}" \
-    && git checkout FETCH_HEAD
-
-COPY dockerfiles/setup_pigweed.py .
-RUN python3 setup_pigweed.py bdist_wheel \
-    && pip3 install --no-cache-dir --no-deps --root=/out --break-system-packages dist/*.whl \
-    && echo "pigweed $(git rev-parse HEAD)" >> /version.txt
-
-######################################################################
-FROM libftdi as gcstool-builder
-
-RUN git clone --depth 1 --branch gsc_utils https://chromium.googlesource.com/chromiumos/platform/ec /ec \
-    && cd /ec \
-    && find . -type f -name "Makefile*" -exec sed -i 's#-Werror # #' {} \; \
-    && make -j"$(nproc)" -C extra/usb_updater gsctool \
-    && strip /ec/extra/usb_updater/gsctool \
-    && chmod 755 /ec/extra/usb_updater/gsctool
-=======
-    && pip3 install --no-cache-dir --require-hashes --ignore-installed -r /tmp/requirements_builder.txt --break-system-packages \
-    && rm -f /tmp/requirements_builder.txt
-
-######################################################################
-FROM hdctools-builder-base as python-runtime-deps
-
-COPY dockerfiles/requirements_base.txt /tmp/requirements_base.txt
-
-RUN pip3 install --no-cache-dir --no-deps --ignore-installed --require-hashes \
-    --root=/out --break-system-packages -r /tmp/requirements_base.txt \
-    && rm -f /tmp/requirements_base.txt
-
-######################################################################
-FROM libftdi as ec-builder
-
-RUN git clone --depth 1 https://chromium.googlesource.com/chromiumos/third_party/flashmap /flashmap \
-    && cd /flashmap \
-    && make -j"$(nproc)" \
-    && make install \
-    && echo "flashmap $(git rev-parse HEAD)" >> /version.txt
-
-RUN git clone --depth 1 https://chromium.googlesource.com/chromiumos/platform/ec /ec \
-    && cd /ec \
-    && make -j"$(nproc)" build/host/util/iteflash BOARD=host \
-    && make -j"$(nproc)" build/host/util/itecomdbgr BOARD=host \
-    && make -j"$(nproc)" build/host/util/uartupdatetool BOARD=host \
-    && make -j"$(nproc)" build/host/util/stm32mon BOARD=host \
-    && make -j"$(nproc)" build/host/util/rtkupdate BOARD=host \
-    && make -j"$(nproc)" -C extra/usb_updater usb_updater2 \
-    && strip /ec/extra/usb_updater/usb_updater2 \
-        /ec/build/host/util/stm32mon \
-        /ec/build/host/util/uartupdatetool \
-        /ec/build/host/util/iteflash \
-        /ec/build/host/util/itecomdbgr \
-        /ec/build/host/util/rtkupdate \
-    && strip --strip-unneeded /usr/lib/libfmap.so* /usr/lib/libftdi*.so* \
-    && echo "ec $(git rev-parse HEAD)" >> /version.txt \
-    && mkdir -p /out/usr/sbin /out/usr/lib /out/usr/share/ec-devutils /out/util/mchp \
-    && cp /ec/extra/usb_updater/usb_updater2 \
-        /ec/build/host/util/stm32mon \
-        /ec/build/host/util/uartupdatetool \
-        /ec/build/host/util/iteflash \
-        /ec/build/host/util/itecomdbgr \
-        /ec/build/host/util/rtkupdate \
-        /ec/util/flash_ec \
-        /ec/util/uart_stress_tester.py \
-        /out/usr/sbin/ \
-    && chmod 755 /out/usr/sbin/* \
-    && cp -a /usr/lib/libfmap.so* /usr/lib/libftdi*.so* /out/usr/lib/ \
-    && cp -a /ec/util/openocd/* /out/usr/share/ec-devutils/ \
-    && cp /ec/util/mchp/crisis_rcvry_util.py /out/util/mchp/
-
-######################################################################
-FROM hdctools-builder-base as pigweed-builder
-ARG PIGWEED_URL=https://chromium.googlesource.com/chromiumos/third_party/pigweed/pigweed
-ARG PIGWEED_BRANCH=main
-
-WORKDIR /pigweed
-RUN git init \
-    && git remote add origin "${PIGWEED_URL}" \
-    && git sparse-checkout init --cone \
-    && git sparse-checkout set pw_tokenizer/py \
-    && git fetch --depth 1 --filter=blob:none origin "${PIGWEED_BRANCH}" \
-    && git checkout FETCH_HEAD
-
-COPY dockerfiles/setup_pigweed.py .
-RUN python3 setup_pigweed.py bdist_wheel \
-    && pip3 install --no-cache-dir --no-deps --root=/out --break-system-packages dist/*.whl \
-    && echo "pigweed $(git rev-parse HEAD)" >> /version.txt
-
-######################################################################
-FROM libftdi as gcstool-builder
-
-RUN git clone --depth 1 --branch gsc_utils https://chromium.googlesource.com/chromiumos/platform/ec /ec \
-    && cd /ec \
-    && find . -type f -name "Makefile*" -exec sed -i 's#-Werror # #' {} \; \
-    && make -j"$(nproc)" -C extra/usb_updater gsctool \
-    && strip /ec/extra/usb_updater/gsctool \
-    && chmod 755 /ec/extra/usb_updater/gsctool
->>>>>>> CHANGE (85d3cfdffee4284c9ff6bfe215c7b155b96cab45 dockerfiles: drop grpcio-tools, setuptools, and pip from ser)
 
 ######################################################################
 FROM libftdi as flashrom-builder
@@ -489,16 +330,9 @@ RUN python3 servo_firmware_provision.py && rm servo_firmware_provision.py
 ######################################################################
 FROM debian:trixie-slim as base
 
-<<<<<<< HEAD   (fb35a4e35b7efe9038d11d6f6c25fcdb27a73a51 coolum: add overlay for ocelot_coolum)
 COPY --from=clang-builder hdctools-docker-fake_9999-1_all.deb /
 
 COPY dockerfiles/requirements_base.txt /tmp/requirements_base.txt
-||||||| BASE   (b9b3e21bb7247234af4f59572dee6117651d2481 dockerfiles: stop regenerating gRPC stubs in start_servod.sh)
-COPY --from=clang-builder /hdctools-docker-fake_9999-1_all.deb /tmp/
-COPY dockerfiles/requirements_base.txt /tmp/requirements_base.txt
-=======
-COPY --from=clang-builder /hdctools-docker-fake_9999-1_all.deb /tmp/
->>>>>>> CHANGE (85d3cfdffee4284c9ff6bfe215c7b155b96cab45 dockerfiles: drop grpcio-tools, setuptools, and pip from ser)
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -517,55 +351,23 @@ RUN apt-get update \
     python3-backoff \
     python3-packaging \
     python3-pexpect \
-<<<<<<< HEAD   (fb35a4e35b7efe9038d11d6f6c25fcdb27a73a51 coolum: add overlay for ocelot_coolum)
     python3-pip \
     python3-mypy \
     pylint \
     python3-protobuf \
-||||||| BASE   (b9b3e21bb7247234af4f59572dee6117651d2481 dockerfiles: stop regenerating gRPC stubs in start_servod.sh)
-    python3-pip \
-=======
->>>>>>> CHANGE (85d3cfdffee4284c9ff6bfe215c7b155b96cab45 dockerfiles: drop grpcio-tools, setuptools, and pip from ser)
     python3-requests \
     python3-serial \
     python3-usb \
     usbutils \
-<<<<<<< HEAD   (fb35a4e35b7efe9038d11d6f6c25fcdb27a73a51 coolum: add overlay for ocelot_coolum)
     python3-grpc-tools \
     python3-grpcio \
     wget \
     && rm -rf /var/lib/apt/lists/* \
     && pip3 install --require-hashes --ignore-installed -r /tmp/requirements_base.txt --break-system-packages \
-||||||| BASE   (b9b3e21bb7247234af4f59572dee6117651d2481 dockerfiles: stop regenerating gRPC stubs in start_servod.sh)
-    && pip3 install --no-cache-dir --require-hashes --ignore-installed -r /tmp/requirements_base.txt --break-system-packages \
-    && apt-get purge --auto-remove -y python3-pip \
-=======
->>>>>>> CHANGE (85d3cfdffee4284c9ff6bfe215c7b155b96cab45 dockerfiles: drop grpcio-tools, setuptools, and pip from ser)
     && update-alternatives --set ip6tables /usr/sbin/ip6tables-nft \
-<<<<<<< HEAD   (fb35a4e35b7efe9038d11d6f6c25fcdb27a73a51 coolum: add overlay for ocelot_coolum)
     && apt-get install -y /hdctools-docker-fake_9999-1_all.deb \
     && rm -f /hdctools-docker-fake_9999-1_all.deb \
     && apt-mark hold hdctools-docker-fake
-||||||| BASE   (b9b3e21bb7247234af4f59572dee6117651d2481 dockerfiles: stop regenerating gRPC stubs in start_servod.sh)
-    && apt-get install -y /tmp/hdctools-docker-fake_9999-1_all.deb \
-    && apt-mark hold hdctools-docker-fake \
-    && rm -rf /tmp/hdctools-docker-fake_9999-1_all.deb \
-        /tmp/requirements_base.txt \
-        /var/lib/apt/lists/* \
-        /var/cache/apt/archives/*.deb \
-        /var/cache/debconf/* \
-        /usr/share/doc/* \
-        /usr/share/man/*
-=======
-    && apt-get install -y /tmp/hdctools-docker-fake_9999-1_all.deb \
-    && apt-mark hold hdctools-docker-fake \
-    && rm -rf /tmp/hdctools-docker-fake_9999-1_all.deb \
-        /var/lib/apt/lists/* \
-        /var/cache/apt/archives/*.deb \
-        /var/cache/debconf/* \
-        /usr/share/doc/* \
-        /usr/share/man/*
->>>>>>> CHANGE (85d3cfdffee4284c9ff6bfe215c7b155b96cab45 dockerfiles: drop grpcio-tools, setuptools, and pip from ser)
 
 # Install libusb.
 COPY --link --from=libusb-builder /usr/local/include/libusb-1.0/libusb.h /usr/local/include/libusb-1.0/
@@ -573,7 +375,6 @@ COPY --link --from=libusb-builder /libusb/*.pc /usr/lib/pkgconfig/
 COPY --link --from=libusb-builder /usr/local/lib/libusb-1.0.so.?.?.? /usr/local/lib/
 COPY --from=libusb-builder /usr/local/lib/libusb-1.0.a /usr/local/lib
 
-<<<<<<< HEAD   (fb35a4e35b7efe9038d11d6f6c25fcdb27a73a51 coolum: add overlay for ocelot_coolum)
 WORKDIR /wheels
 COPY --link --from=pigweed-builder /pigweed/dist/*.whl ./
 RUN pip3  install  *.whl --break-system-packages
@@ -587,18 +388,6 @@ RUN mkdir -p /usr/share/servo_updater/firmware/
 RUN mkdir -p /usr/share/servo_updater/firmware/
 COPY --link --from=firmware-installer /usr/share/servo_updater/firmware/ /usr/share/servo_updater/firmware/
 
-||||||| BASE   (b9b3e21bb7247234af4f59572dee6117651d2481 dockerfiles: stop regenerating gRPC stubs in start_servod.sh)
-# Install runtime libraries, pigweed tokenizer, firmware, and tools.
-COPY --link --from=libusb-builder /out-runtime/ /
-COPY --link --from=pigweed-builder /out/ /
-COPY --link --from=firmware-installer /out/ /
-=======
-# Install runtime libraries, python deps, pigweed tokenizer, firmware, and tools.
-COPY --link --from=libusb-builder /out-runtime/ /
-COPY --link --from=python-runtime-deps /out/ /
-COPY --link --from=pigweed-builder /out/ /
-COPY --link --from=firmware-installer /out/ /
->>>>>>> CHANGE (85d3cfdffee4284c9ff6bfe215c7b155b96cab45 dockerfiles: drop grpcio-tools, setuptools, and pip from ser)
 COPY --link --from=chromiumos_overlays \
     /chromiumos-overlay/dev-embedded/libftdi/files/confs/*.conf \
     /usr/share/libftdi/
