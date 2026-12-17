@@ -33,4 +33,10 @@
     <params clobber_ok="full" cmd="get" subtype="chip" interface="servo"
     drv="cros_chip" chip="npcx_spi"/>
   </control>
+  <control>
+    <name>ec_spi_hold_cold_reset</name>
+    <doc>Hold cold_reset asserted while flashing EC SPI over a debug header on fizz-family boards.</doc>
+    <params clobber_ok="full" cmd="get" drv="echo" value="yes"
+    interface="servo"/>
+  </control>
 </root>
