@@ -4,4 +4,4 @@
 
 """API version for the servod core vs data compatibility."""
 
-CORE_API_VERSION = 6
+CORE_API_VERSION = 7

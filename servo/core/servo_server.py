@@ -5,6 +5,7 @@
 """Servo Server."""
 
 import collections
+from collections.abc import MutableMapping, Sequence
 import json
 import logging
 import os
@@ -20,6 +21,12 @@ from servo.core import recovery
 from servo.utils import diagnose
 from servo.utils import scratch
 from servo.utils import usb_hierarchy
+
+
+# Control owned by CCD devices whenever a CCD device is attached to servod.
+# Non-CCD devices inherit init="off" from cr50.xml while CCD devices patch
+# init="on", so non-CCD devices must skip it during hwinit.
+_CCD_KEEPALIVE_CONTROL = "ccd_keepalive_en"
 
 
 class ServodError(Exception):
@@ -260,23 +267,120 @@ class Servod:
         )
         return (dev, processed_name)
 
-    def hwinit(self, verbose=True, step_init=False):
-        """Initialize controls for servo devices."""
-        with scratch.ConcurrencyGuard(max_concurrency=3, name="hwinit"):
-            for servo_device in self.get_devices():
-                skip_controls = set()
-                for dev in servo_device.get_child_devices():
-                    skip_controls.update(
-                        set(
-                            control_name
-                            for control_name, _unused in dev.get_hwinit_controls()
-                        )
+    @staticmethod
+    def _get_hwinit_control_names(
+        servo_device: Any,
+        hwinit_controls_by_device: MutableMapping[Any, set[str]],
+    ) -> set[str]:
+        """Returns cached hwinit control names for a servo device.
+
+        Args:
+          servo_device: ServoDevice whose hwinit controls should be fetched.
+          hwinit_controls_by_device: Cache mapping each device to its hwinit
+            control names.
+
+        Returns:
+          Set of control names configured with init= on servo_device.
+        """
+        if servo_device not in hwinit_controls_by_device:
+            hwinit_controls_by_device[servo_device] = {
+                control_name for control_name, _ in servo_device.get_hwinit_controls()
+            }
+        return hwinit_controls_by_device[servo_device]
+
+    def _get_hwinit_skip_controls(
+        self,
+        servo_device: Any,
+        devices: Sequence[Any],
+        hwinit_controls_by_device: MutableMapping[Any, set[str]],
+    ) -> set[str]:
+        """Returns hwinit controls that servo_device must skip.
+
+        Args:
+          servo_device: ServoDevice being initialized.
+          devices: All ServoDevice instances managed by this Servod server.
+          hwinit_controls_by_device: Cache mapping each device to its hwinit
+            control names.
+
+        Returns:
+          Set of control names owned by other devices that servo_device must
+          skip during hwinit.
+        """
+        skip_controls: set[str] = set()
+
+        # Defer child controls except peer hub servos (such as a daisy-chained
+        # secondary servo_v4p1), so the root hub still initializes its own hub
+        # controls.
+        for child_device in servo_device.get_child_devices():
+            if (
+                child_device.template.DUT_CONTROLLER
+                or not child_device.template.HUB_SERVO
+            ):
+                skip_controls.update(
+                    self._get_hwinit_control_names(
+                        child_device, hwinit_controls_by_device
                     )
-                servo_device.hwinit(
-                    verbose=verbose, skip_controls=skip_controls, step_init=step_init
                 )
 
-            # Autotest directly uses this method, so we have to return True
+        # A non-DUT-controller device inside a hub cluster (such as a secondary
+        # daisy-chained servo_v4p1) also loads the board overlay and must defer
+        # DUT-controller controls to its DUT-controller siblings.
+        if not servo_device.template.DUT_CONTROLLER:
+            root_hub_device = servo_device.get_root_hub_device()
+            if root_hub_device is not None and root_hub_device is not servo_device:
+                for sibling_device in root_hub_device.get_child_devices():
+                    if (
+                        sibling_device is not servo_device
+                        and sibling_device.template.DUT_CONTROLLER
+                    ):
+                        skip_controls.update(
+                            self._get_hwinit_control_names(
+                                sibling_device, hwinit_controls_by_device
+                            )
+                        )
+
+        # Let any attached CCD device own ccd_keepalive_en so non-CCD devices
+        # (such as c2d2 or servo_micro) do not clobber init="on" back to "off".
+        if servo_device.template.TYPE not in servo_dev_templates.CCD_SERVO_TYPES:
+            for other_device in devices:
+                if (
+                    other_device is not servo_device
+                    and other_device.template.TYPE
+                    in servo_dev_templates.CCD_SERVO_TYPES
+                    and _CCD_KEEPALIVE_CONTROL
+                    in self._get_hwinit_control_names(
+                        other_device, hwinit_controls_by_device
+                    )
+                ):
+                    skip_controls.add(_CCD_KEEPALIVE_CONTROL)
+                    break
+
+        return skip_controls
+
+    def hwinit(self, verbose: bool = True, step_init: bool = False) -> bool:
+        """Initializes controls for all connected servo devices.
+
+        Args:
+          verbose: Whether to log each initialized control at INFO level.
+          step_init: Whether to prompt interactively before each control.
+
+        Returns:
+          True to satisfy legacy Autotest XML-RPC callers.
+        """
+        with scratch.ConcurrencyGuard(max_concurrency=3, name="hwinit"):
+            devices = self.get_devices()
+            hwinit_controls_by_device: dict[Any, set[str]] = {}
+            for servo_device in devices:
+                skip_controls = self._get_hwinit_skip_controls(
+                    servo_device, devices, hwinit_controls_by_device
+                )
+                servo_device.hwinit(
+                    verbose=verbose,
+                    skip_controls=skip_controls,
+                    step_init=step_init,
+                )
+
+            # Autotest directly uses this method, so return True.
             return True
 
     def get(self, name):

@@ -2,8 +2,10 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+from collections.abc import Sequence
 import json
 import os
+from typing import Any
 import unittest
 import unittest.mock
 
@@ -11,6 +13,31 @@ from servo.common import servo_dev_templates
 from servo.core import servo_dev
 from servo.core import servo_server
 from servo.utils import diagnose
+
+
+def _make_mock_servo_device(
+    device_type: str,
+    hwinit_controls: Sequence[tuple[str, str]],
+    child_devices: Sequence[Any] = (),
+    root_hub_device: Any = None,
+) -> unittest.mock.MagicMock:
+    """Builds a mock ServoDevice configured with a real template and hierarchy.
+
+    Args:
+      device_type: Servo template TYPE string (for example "servo_v4p1").
+      hwinit_controls: Sequence of (control_name, init_value) tuples.
+      child_devices: Child ServoDevice mocks hanging off this device.
+      root_hub_device: Root hub ServoDevice mock, or None for standalone.
+
+    Returns:
+      Configured MagicMock with spec=servo_dev.ServoDevice.
+    """
+    device = unittest.mock.MagicMock(spec=servo_dev.ServoDevice)
+    device.template = servo_dev_templates.get_template_class_by_name(device_type)
+    device.get_hwinit_controls.return_value = list(hwinit_controls)
+    device.get_child_devices.return_value = list(child_devices)
+    device.get_root_hub_device.return_value = root_hub_device
+    return device
 
 
 class TestServod(unittest.TestCase):
@@ -785,6 +812,208 @@ class TestServod(unittest.TestCase):
         self.assertEqual(servod.get("active.ec_uart_pty"), "/dev/pts/4")
         self.assertTrue(servod.has_control("active.ec_uart_pty"))
         self.assertFalse(servod.has_control("active.nonexistent"))
+
+    def test_given_ccd_before_c2d2_when_hwinit_then_skips_keepalive(self):
+        servod = servo_server.Servod()
+        root_hub_device = _make_mock_servo_device(
+            "servo_v4p1",
+            [("dut_eth_pwr_en", "on"), ("ccd_keepalive_en", "off")],
+        )
+        c2d2_device = _make_mock_servo_device(
+            "c2d2",
+            [
+                ("ec_uart_en", "on"),
+                ("gsc_ec3po_interp_connect", "on"),
+                ("ccd_keepalive_en", "off"),
+            ],
+            root_hub_device=root_hub_device,
+        )
+        ccd_device = _make_mock_servo_device(
+            "ccd_gsc",
+            [("gsc_ec3po_interp_connect", "on"), ("ccd_keepalive_en", "on")],
+            root_hub_device=root_hub_device,
+        )
+        root_hub_device.get_child_devices.return_value = [
+            c2d2_device,
+            ccd_device,
+        ]
+        self.enterContext(
+            unittest.mock.patch.object(
+                servod,
+                "get_devices",
+                autospec=True,
+                return_value=[ccd_device, c2d2_device, root_hub_device],
+            )
+        )
+
+        servod.hwinit(verbose=True)
+
+        ccd_device.hwinit.assert_called_once_with(
+            verbose=True, skip_controls=set(), step_init=False
+        )
+        c2d2_device.hwinit.assert_called_once_with(
+            verbose=True,
+            skip_controls={"ccd_keepalive_en"},
+            step_init=False,
+        )
+        root_hub_device.hwinit.assert_called_once_with(
+            verbose=True,
+            skip_controls={
+                "ec_uart_en",
+                "gsc_ec3po_interp_connect",
+                "ccd_keepalive_en",
+            },
+            step_init=False,
+        )
+
+    def test_given_c2d2_before_ccd_when_hwinit_then_skips_keepalive(self):
+        servod = servo_server.Servod()
+        root_hub_device = _make_mock_servo_device(
+            "servo_v4p1",
+            [("dut_eth_pwr_en", "on"), ("ccd_keepalive_en", "off")],
+        )
+        c2d2_device = _make_mock_servo_device(
+            "c2d2",
+            [("ec_uart_en", "on"), ("ccd_keepalive_en", "off")],
+            root_hub_device=root_hub_device,
+        )
+        ccd_device = _make_mock_servo_device(
+            "ccd_gsc",
+            [("ccd_keepalive_en", "on")],
+            root_hub_device=root_hub_device,
+        )
+        root_hub_device.get_child_devices.return_value = [
+            c2d2_device,
+            ccd_device,
+        ]
+        self.enterContext(
+            unittest.mock.patch.object(
+                servod,
+                "get_devices",
+                autospec=True,
+                return_value=[root_hub_device, c2d2_device, ccd_device],
+            )
+        )
+
+        servod.hwinit(verbose=True)
+
+        ccd_device.hwinit.assert_called_once_with(
+            verbose=True, skip_controls=set(), step_init=False
+        )
+        c2d2_device.hwinit.assert_called_once_with(
+            verbose=True,
+            skip_controls={"ccd_keepalive_en"},
+            step_init=False,
+        )
+        root_hub_device.hwinit.assert_called_once_with(
+            verbose=True,
+            skip_controls={"ec_uart_en", "ccd_keepalive_en"},
+            step_init=False,
+        )
+
+    def test_given_dual_v4p1_and_ccd_when_hwinit_then_hubs_defer_dut(self):
+        ccd_controls = [
+            ("fw_wp_state", "force_off"),
+            ("ccd_keepalive_en", "on"),
+        ]
+        hub_controls = [
+            ("dut_eth_pwr_en", "on"),
+            ("sbu_uart_sel", "ccd"),
+            ("fw_wp_state", "force_off"),
+            ("ccd_keepalive_en", "off"),
+        ]
+        servod = servo_server.Servod()
+        root_hub_device = _make_mock_servo_device("servo_v4p1", hub_controls)
+        secondary_hub_device = _make_mock_servo_device(
+            "servo_v4p1", hub_controls, root_hub_device=root_hub_device
+        )
+        ccd_device = _make_mock_servo_device(
+            "ccd_gsc_nt", ccd_controls, root_hub_device=root_hub_device
+        )
+        root_hub_device.get_child_devices.return_value = [
+            ccd_device,
+            secondary_hub_device,
+        ]
+        self.enterContext(
+            unittest.mock.patch.object(
+                servod,
+                "get_devices",
+                autospec=True,
+                return_value=[ccd_device, secondary_hub_device, root_hub_device],
+            )
+        )
+
+        servod.hwinit(verbose=True)
+
+        ccd_device.hwinit.assert_called_once_with(
+            verbose=True, skip_controls=set(), step_init=False
+        )
+        # Both hub servos skip DUT-controller controls without skipping their
+        # own hub controls (dut_eth_pwr_en, sbu_uart_sel).
+        expected_hub_skips = {"fw_wp_state", "ccd_keepalive_en"}
+        root_hub_device.hwinit.assert_called_once_with(
+            verbose=True, skip_controls=expected_hub_skips, step_init=False
+        )
+        secondary_hub_device.hwinit.assert_called_once_with(
+            verbose=True, skip_controls=expected_hub_skips, step_init=False
+        )
+
+    def test_given_c2d2_only_when_hwinit_then_keeps_ccd_keepalive(self):
+        c2d2_controls = [
+            ("ec_uart_en", "on"),
+            ("ccd_keepalive_en", "off"),
+        ]
+        servod = servo_server.Servod()
+        root_hub_device = _make_mock_servo_device(
+            "servo_v4p1", [("dut_eth_pwr_en", "on")]
+        )
+        c2d2_device = _make_mock_servo_device(
+            "c2d2", c2d2_controls, root_hub_device=root_hub_device
+        )
+        root_hub_device.get_child_devices.return_value = [c2d2_device]
+        self.enterContext(
+            unittest.mock.patch.object(
+                servod,
+                "get_devices",
+                autospec=True,
+                return_value=[c2d2_device, root_hub_device],
+            )
+        )
+
+        servod.hwinit(verbose=True)
+
+        c2d2_device.hwinit.assert_called_once_with(
+            verbose=True, skip_controls=set(), step_init=False
+        )
+        root_hub_device.hwinit.assert_called_once_with(
+            verbose=True,
+            skip_controls={"ec_uart_en", "ccd_keepalive_en"},
+            step_init=False,
+        )
+
+    def test_given_direct_c2d2_ccd_when_hwinit_then_skips_keepalive(self):
+        servod = servo_server.Servod()
+        c2d2_device = _make_mock_servo_device(
+            "c2d2", [("ec_uart_en", "on"), ("ccd_keepalive_en", "off")]
+        )
+        ccd_device = _make_mock_servo_device("ccd_cr50", [("ccd_keepalive_en", "on")])
+        self.enterContext(
+            unittest.mock.patch.object(
+                servod,
+                "get_devices",
+                autospec=True,
+                return_value=[ccd_device, c2d2_device],
+            )
+        )
+
+        servod.hwinit(verbose=True)
+
+        ccd_device.hwinit.assert_called_once_with(
+            verbose=True, skip_controls=set(), step_init=False
+        )
+        c2d2_device.hwinit.assert_called_once_with(
+            verbose=True, skip_controls={"ccd_keepalive_en"}, step_init=False
+        )
 
 
 if __name__ == "__main__":
