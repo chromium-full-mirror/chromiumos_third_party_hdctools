@@ -23,6 +23,15 @@ _PROBE_DRAIN_TIMEOUT_MS = 10
 _PROBE_MAX_STALE_PACKETS = 8
 # USB_I2C_PORT_INVALID (0x05) and USB_I2C_DISABLED (0x06) from ec usb_i2c.h.
 _PROBE_VALID_STATUS_LSB = frozenset({0x05, 0x06})
+# USB_I2C_TIMEOUT (0x0001) from ec usb_i2c.h.
+_USB_I2C_TIMEOUT_STATUS = 0x0001
+# STM32F0 servos that share an I2C bus with the DUT EC (e.g. puff/duffy) may
+# latch STM32 I2C ISR.BUSY when EC resets trigger DUT I2C activity/aborts. The
+# first transfer after the EC reset times out with USB_I2C_TIMEOUT_STATUS
+# (0x0001). The stale BUSY bit is cleared during xfer_exit when 0x0001 is returned.
+# An immediate retry should work since the BUSY bit is cleared. Retry the command
+# once to work around the latched BUSY state.
+_TIMEOUT_MAX_RETRIES = 1
 
 
 class Si2cError(c.InterfaceError):
@@ -148,6 +157,27 @@ class Si2cBus(i2c_base.BaseI2CBus):
         finally:
             self.release()
 
+    def _write_ep(self, cmd) -> None:
+        """Writes cmd to STM32 USB I2C endpoint, rediscovering on stale handle."""
+        if self._susb.needs_rediscovery() is True:
+            self._susb.reset_usb()
+        try:
+            self._susb.write_ep(cmd, self._susb.TIMEOUT_MS)
+        except stm32usb.SusbError:
+            self._susb.reset_usb()
+            self._susb.write_ep(cmd, self._susb.TIMEOUT_MS)
+        except OSError as e:
+            if e.errno not in (errno.ENODEV, errno.EIO):
+                raise
+            self._logger.warning(
+                "USB error (%s) on 0x%04x:%04x; rediscovering endpoints.",
+                e,
+                self._susb._vendor,
+                self._susb._product,
+            )
+            self._susb.reset_usb(force=True)
+            self._susb.write_ep(cmd, self._susb.TIMEOUT_MS)
+
     def _raw_wr_rd(self, child_address, write_list, read_count=0, auto_release=True):
         """Implements hdctools wr_rd() interface.
 
@@ -211,38 +241,36 @@ class Si2cBus(i2c_base.BaseI2CBus):
             # Send wr_rd command to stm32, rediscovering endpoints if a GSC
             # reboot or sibling Suart reset invalidated the USB handle.
             cmd.extend(write_list)
-            if self._susb.needs_rediscovery() is True:
-                self._susb.reset_usb()
-            try:
-                self._susb.write_ep(cmd, self._susb.TIMEOUT_MS)
-            except stm32usb.SusbError:
-                self._susb.reset_usb()
-                self._susb.write_ep(cmd, self._susb.TIMEOUT_MS)
-            except OSError as e:
-                if e.errno not in (errno.ENODEV, errno.EIO):
-                    raise
-                self._logger.warning(
-                    "USB error (%s) on 0x%04x:%04x; rediscovering endpoints.",
-                    e,
-                    self._susb._vendor,
-                    self._susb._product,
-                )
-                self._susb.reset_usb(force=True)
-                self._susb.write_ep(cmd, self._susb.TIMEOUT_MS)
+            for attempt in range(_TIMEOUT_MAX_RETRIES + 1):
+                self._write_ep(cmd)
 
-            # Read back response if necessary.
-            data = self._susb.read_ep(read_count + 4, self._susb.TIMEOUT_MS)
+                # Read back response if necessary.
+                data = self._susb.read_ep(read_count + 4, self._susb.TIMEOUT_MS)
 
-            if len(data) < (read_count + 4):
-                raise Si2cError("Read status failed.")
+                if len(data) < (read_count + 4):
+                    raise Si2cError("Read status failed.")
 
-            if data[0] != 0 or data[1] != 0:
+                status = (data[1] << 8) | data[0]
+                if status == 0:
+                    self._logger.debug(
+                        "Si2c.wr_rd result 0x%02x%02x, read %s",
+                        data[1],
+                        data[0],
+                        data[4:],
+                    )
+                    return data[4:]
+                if status == _USB_I2C_TIMEOUT_STATUS and attempt < _TIMEOUT_MAX_RETRIES:
+                    self._logger.warning(
+                        "Si2c.wr_rd(port=%d, child_address=0x%x) returned "
+                        "USB_I2C_TIMEOUT (0x%04x); retrying once after "
+                        "controller reset.",
+                        self._port,
+                        child_address,
+                        status,
+                    )
+                    continue
                 raise Si2cError("Read status failed: 0x%02x%02x" % (data[1], data[0]))
-
-            self._logger.debug(
-                "Si2c.wr_rd result 0x%02x%02x, read %s", data[1], data[0], data[4:]
-            )
-            return data[4:]
+            raise Si2cError("Read status failed.")
         finally:
             if auto_release:
                 self.release()

@@ -102,6 +102,47 @@ class TestSi2cBus(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "No device found"):
             self.susb_bus._raw_wr_rd(0x78, [0x00], 0)
 
+    def test_raw_wr_rd_retries_once_on_usb_i2c_timeout_and_succeeds(self) -> None:
+        """Verifies a single retry after USB_I2C_TIMEOUT (0x0001) succeeds."""
+        self.mock_susb_instance.needs_rediscovery.return_value = False
+        self.mock_susb_instance.release.reset_mock()
+        self.mock_susb_instance.read_ep.side_effect = [
+            [0x01, 0x00, 0x00, 0x00, 0x00],
+            [0x00, 0x00, 0x00, 0x00, 0xAB],
+        ]
+
+        result = self.susb_bus._raw_wr_rd(0x20, [0x00], 1)
+
+        self.assertEqual(result, [0xAB])
+        self.assertEqual(self.mock_susb_instance.write_ep.call_count, 2)
+        self.assertEqual(self.mock_susb_instance.read_ep.call_count, 2)
+        self.mock_susb_instance.release.assert_called_once_with()
+
+    def test_raw_wr_rd_raises_after_second_usb_i2c_timeout(self) -> None:
+        """Verifies persistent USB_I2C_TIMEOUT (0x0001) still raises after retry."""
+        self.mock_susb_instance.needs_rediscovery.return_value = False
+        self.mock_susb_instance.read_ep.side_effect = [
+            [0x01, 0x00, 0x00, 0x00, 0x00],
+            [0x01, 0x00, 0x00, 0x00, 0x00],
+        ]
+
+        with self.assertRaisesRegex(Si2cError, "Read status failed: 0x0001"):
+            self.susb_bus._raw_wr_rd(0x20, [0x00], 1)
+
+        self.assertEqual(self.mock_susb_instance.write_ep.call_count, 2)
+        self.assertEqual(self.mock_susb_instance.read_ep.call_count, 2)
+
+    def test_raw_wr_rd_does_not_retry_other_i2c_errors(self) -> None:
+        """Verifies non-timeout I2C status errors (e.g. 0x8001) are not retried."""
+        self.mock_susb_instance.needs_rediscovery.return_value = False
+        self.mock_susb_instance.read_ep.return_value = [0x01, 0x80, 0x00, 0x00, 0x00]
+
+        with self.assertRaisesRegex(Si2cError, "Read status failed: 0x8001"):
+            self.susb_bus._raw_wr_rd(0x20, [0x00], 1)
+
+        self.mock_susb_instance.write_ep.assert_called_once()
+        self.mock_susb_instance.read_ep.assert_called_once()
+
     def test_is_endpoint_responsive_drains_stale_packet_and_succeeds(self) -> None:
         self.mock_susb_instance.needs_rediscovery.return_value = False
         self.mock_susb_instance.TIMEOUT_MS = 100
