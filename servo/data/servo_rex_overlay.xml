@@ -26,6 +26,7 @@
       <content>
         <item key="macro_map">
           <item key="1">
+            <item>gsc_ccd_keepalive_en:on</item>
             <item>gsc_ec_reset:on</item>
             <item>ap_flash_select:on</item>
             <!-- Disconnect consoles to prevent TT congestion -->

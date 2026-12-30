@@ -39,12 +39,6 @@ This augments the `ccd_keepalive_en` control to perform these two functions:
             </content>
         </params>
     </control>
-    <control>
-        <name>gsc_ccd_keepalive_en</name>
-        <doc>Internal-only command to set rddkeepalive on the GSC</doc>
-        <params cmd="get" subtype="ccd_keepalive_en" interface="GSC_CONSOLE" drv="cr50" map="onoff" />
-        <params cmd="set" subtype="ccd_keepalive_en" interface="GSC_CONSOLE" drv="cr50" map="onoff" />
-    </control>
     <!--
     For devices with PDC CCD the GSC chip ( particularly the Ti50 NT chip ) disconnects from
     the host and we need to wait for the host device kernel to re-enumerate the device so

@@ -13,6 +13,7 @@
       <content>
         <item key="macro_map">
           <item key="1">
+            <item>gsc_ccd_keepalive_en:on</item>
             <!-- Wait for EC to finish EFS2 RO->RW sysjump if just reset. -->
             <item>sleep:1</item>
             <!-- Cancel any pending reboots to avoid unexpected behavior. -->

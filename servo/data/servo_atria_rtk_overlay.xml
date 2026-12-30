@@ -18,6 +18,7 @@
       <content>
         <item key="macro_map">
           <item key="1">
+            <item>gsc_ccd_keepalive_en:on</item>
             <!-- [RTK EC] disable watchdog b/502343064, b/585259476 -->
             <item>ec_watchdog:off</item>
             <item>gsc_ec_reset:on</item>

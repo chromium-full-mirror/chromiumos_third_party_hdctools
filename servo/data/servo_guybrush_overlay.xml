@@ -22,6 +22,7 @@
       <content>
         <item key="macro_map">
           <item key="1">
+            <item>gsc_ccd_keepalive_en:on</item>
             <!-- Cancel any pending reboots to avoid unexpected behavior. -->
             <item>active.ec_uart_regexp:None</item>
             <item>active.ec_uart_cmd:reboot cancel</item>
